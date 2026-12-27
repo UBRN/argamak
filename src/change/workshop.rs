@@ -142,8 +142,8 @@ impl Workshop {
     }
 
     fn keep_plan(&mut self, plan: &Plan, notes: Vec<String>) -> Result<PlanView, String> {
-        let name = format!("{}-{:04X}", plan.snapshot, plan.zone);
-        self.disk.save_plan(&name, plan).map_err(text)?;
+        let wanted = format!("{}-{:04X}", plan.snapshot, plan.zone);
+        let name = self.disk.save_plan(&wanted, plan).map_err(text)?;
         Ok(PlanView::new(&name, plan, notes))
     }
 

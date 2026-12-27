@@ -60,7 +60,10 @@ zone = "2326"
 why = "main beam assistant: it works together with the camera, so a change here alone is incomplete"
 evidence = "documented"
 origin = "Apache-2.0"
-sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2326.yml"]
+sources = [
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2326.yml",
+    "https://github.com/Barracuda09/PyPSADiag/issues/80",
+]
 
 [[never]]
 profile = "psa-aee2010"

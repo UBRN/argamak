@@ -61,8 +61,9 @@ impl Disk {
         self.store.list().map_err(failed)
     }
 
-    pub fn save_plan(&mut self, name: &str, plan: &Plan) -> Result<(), VaultError> {
-        self.store.save_plan(name, plan).map_err(failed)
+    /// Gives the name the plan was kept as.
+    pub fn save_plan(&mut self, wanted: &str, plan: &Plan) -> Result<String, VaultError> {
+        self.store.save_plan(wanted, plan).map_err(failed)
     }
 
     pub fn load_plan(&self, name: &str) -> Result<Plan, VaultError> {

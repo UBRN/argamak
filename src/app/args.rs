@@ -106,12 +106,18 @@ pub enum Command {
         from: String,
     },
     /// Apply a plan (simulator only, a person at a terminal)
-    Apply { plan: String },
+    Apply {
+        /// Name of the plan, as `plan` printed it
+        plan: String,
+    },
     /// Take the last change back (simulator only, a person at a terminal)
     Undo,
     /// Put a unit back as it is in a snapshot, zone by zone (simulator only, a
     /// person at a terminal). Without a name: list the snapshots
-    Restore { snapshot: Option<String> },
+    Restore {
+        /// Name of a snapshot
+        snapshot: Option<String>,
+    },
     /// Find out how an interrupted change ended, by reading (simulator only, a
     /// person at a terminal)
     Recover {

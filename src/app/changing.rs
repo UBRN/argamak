@@ -117,37 +117,58 @@ pub fn recover(start: Start, json: bool, accept: &[String]) -> Result<bool, Stri
         text: "no change is open".into(),
         notes: Vec::new(),
     };
-    if let Some(open) = shop.open_change()? {
-        person.tell(&change_text::open_change(&open));
-        settled.zone = Some(open.zone.clone());
-        let typed = ask(&person, &recovery_phrase(open.zone_id, &accepted))?;
-        match shop.recover(&accepted, &typed) {
-            Ok(done) => {
-                (settled.state, settled.text) = (done.state, done.text);
-                settled.notes = done.notes;
-            }
-            Err(reason) if shop.is_unprovable()? => {
-                person.tell(&reason);
-                shop.close_unknown(&ask(&person, &closing_phrase(open.zone_id))?)?;
-                settled.state = "closed without proof";
-                settled.text = "the change was closed without knowing what the unit holds".into();
-            }
-            Err(reason) => return Err(reason),
-        }
-    }
-    let damaged = shop.damaged_lines()?;
-    if damaged > 0 {
-        person.tell(&format!(
-            "{damaged} lines of the journal cannot be read, as after a power cut while one was \
-             written. If one of them was about a change, that change is no longer known. Compare \
-             the unit with a snapshot afterwards: argamak restore"
-        ));
-        shop.dismiss_damaged(&ask(&person, DISMISS_PHRASE)?)?;
-        settled.notes.push(format!(
-            "{damaged} damaged lines of the journal were closed"
-        ));
-    }
+    settle_change(&person, &mut shop, &accepted, &mut settled)?;
+    close_damaged_lines(&person, &mut shop, &mut settled)?;
     print(json, &settled, change_text::settled)
+}
+
+fn settle_change(
+    person: &Person,
+    shop: &mut Workshop,
+    accepted: &BTreeSet<ZoneId>,
+    settled: &mut Settled,
+) -> Result<(), String> {
+    let Some(open) = shop.open_change()? else {
+        return Ok(());
+    };
+    person.tell(&change_text::open_change(&open));
+    let typed = ask(person, &recovery_phrase(open.zone_id, accepted))?;
+    match shop.recover(accepted, &typed) {
+        Ok(done) => {
+            (settled.state, settled.text) = (done.state, done.text);
+            settled.notes = done.notes;
+        }
+        // Nothing can prove it any more, so a person may close it on their own word.
+        Err(reason) if shop.is_unprovable()? => {
+            person.tell(&reason);
+            shop.close_unknown(&ask(person, &closing_phrase(open.zone_id))?)?;
+            settled.state = "closed without proof";
+            settled.text = "the change was closed without proof of what the unit holds".into();
+        }
+        Err(reason) => return Err(reason),
+    }
+    settled.zone = Some(open.zone);
+    Ok(())
+}
+
+fn close_damaged_lines(
+    person: &Person,
+    shop: &mut Workshop,
+    settled: &mut Settled,
+) -> Result<(), String> {
+    let damaged = shop.damaged_lines()?;
+    if damaged == 0 {
+        return Ok(());
+    }
+    person.tell(&format!(
+        "{damaged} damaged in the journal: a line cannot be read, as after a power cut while it was \
+         written. If it was about a change, that change is no longer known. Compare the unit with a \
+         snapshot afterwards: argamak restore"
+    ));
+    shop.dismiss_damaged(&ask(person, DISMISS_PHRASE)?)?;
+    let note = format!("lines of the journal closed because they cannot be read: {damaged}");
+    settled.notes.push(note);
+    Ok(())
 }
 
 fn ask(person: &Person, phrase: &str) -> Result<String, String> {

@@ -370,3 +370,32 @@ fn a_snapshot_is_lost_only_when_no_copy_can_come_back() {
     fs::remove_file(&a).unwrap();
     assert!(store.is_lost("one").unwrap());
 }
+
+#[test]
+fn a_plan_never_replaces_another_and_is_private() {
+    let d = dirs();
+    let mut store = d.open();
+    let first = store.save_plan("bsi-1-2327", &plan(1)).unwrap();
+    let second = store.save_plan("bsi-1-2327", &plan(2)).unwrap();
+    assert_eq!(
+        (first.as_str(), second.as_str()),
+        ("bsi-1-2327", "bsi-1-2327-2")
+    );
+    assert!(store.load_plan(&first).unwrap() == plan(1));
+    assert!(store.load_plan(&second).unwrap() == plan(2));
+    let file = d.a.join("plans/bsi-1-2327.plan");
+    assert_eq!(mode(&file), 0o600);
+    fs::write(&file, "{").unwrap();
+    assert!(matches!(
+        store.load_plan(&first),
+        Err(StoreError::DamagedPlan(_))
+    ));
+    assert!(matches!(
+        store.load_plan("none"),
+        Err(StoreError::NoPlan(_))
+    ));
+    assert!(matches!(
+        store.load_plan("../journal"),
+        Err(StoreError::BadName)
+    ));
+}

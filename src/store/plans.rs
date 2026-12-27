@@ -17,11 +17,22 @@ impl Store {
         }
     }
 
-    pub fn save_plan(&mut self, name: &str, plan: &Plan) -> Result<(), StoreError> {
-        let (dir, file) = self.plan_file(name)?;
+    /// Keeps a plan as `wanted`, or with a number behind it when that name is taken. Gives the name.
+    pub fn save_plan(&mut self, wanted: &str, plan: &Plan) -> Result<String, StoreError> {
+        let mut name = wanted.to_owned();
+        let mut number = 1;
+        let (dir, file) = loop {
+            let (dir, file) = self.plan_file(&name)?;
+            if !dir.join(&file).exists() {
+                break (dir, file);
+            }
+            number += 1;
+            name = format!("{wanted}-{number}");
+        };
         disk::directory(&dir)?;
         let bytes = serde_json::to_vec(plan).map_err(|_| StoreError::Encode)?;
-        disk::write_new(&dir, &file, &bytes)
+        disk::write_new(&dir, &file, &bytes)?;
+        Ok(name)
     }
 
     pub fn load_plan(&self, name: &str) -> Result<Plan, StoreError> {

@@ -1,6 +1,7 @@
 //! The commands that change settings, run as a person would: at a terminal, typing the phrase. The
 //! terminal is a pseudo-terminal; no real port is opened.
 
+use argamak::store::Store;
 use serde_json::Value;
 use serialport::{SerialPort, TTYPort};
 use std::io::{Read, Write};
@@ -38,9 +39,9 @@ impl Home {
 
     fn json(&self, args: &[&str]) -> Value {
         let output = self.run(&[&["--json"], args].concat());
-        let errors = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(0), "{args:?}: {errors}");
-        serde_json::from_slice(&output.stdout).unwrap()
+        let result = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {result}");
+        serde_json::from_str(&result).unwrap()
     }
 
     /// At a terminal, where these lines are typed. Gives the exit status, stdout, and what the
@@ -247,5 +248,56 @@ fn recover_closes_a_torn_journal_line_when_a_person_says_so() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("run recover"));
     let (code, _, seen) = home.typed(&["recover"], &["close the damaged lines as unknown"]);
     assert_eq!(code, Some(0), "{seen}");
+    home.plan("on");
+}
+
+/// A change that was written down, and then the program was gone.
+fn interrupted(home: &Home) -> String {
+    let name = home.plan("on");
+    let store = home.0.join("store");
+    let open = Store::open(&store.join("first"), &store.join("second"));
+    let mut open = open.ok().unwrap();
+    let plan = open.load_plan(&name).ok().unwrap();
+    open.begin(&plan).ok().unwrap();
+    plan.snapshot
+}
+
+#[test]
+fn an_interrupted_change_is_settled_by_looking_at_the_unit() {
+    let home = Home::new("interrupted");
+    interrupted(&home);
+    let refused = home.run(&["plan", "bsi", "2327", "welcome_light", "on"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("run recover"));
+    let (code, out, _) = home.typed(&["recover"], &["yes"]);
+    assert_eq!((code, out.as_str()), (Some(1), ""));
+    let (code, out, seen) = home.typed(&["--json", "recover"], &["recover zone 2327"]);
+    let settled: Value = serde_json::from_str(&out).expect("stdout holds only the result");
+    assert_eq!(
+        (code, &settled["state"]),
+        (Some(0), &"not changed".into()),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("off -> on") && seen.contains("nothing is written"),
+        "{seen}"
+    );
+    home.plan("on");
+}
+
+#[test]
+fn a_change_without_its_snapshot_is_closed_on_a_persons_word() {
+    let home = Home::new("lost-snapshot");
+    let snapshot = interrupted(&home);
+    for side in ["first", "second"] {
+        let copy = home.0.join(format!("store/{side}/{snapshot}.snapshot"));
+        std::fs::remove_file(copy).unwrap();
+    }
+    let phrases = ["recover zone 2327", "close zone 2327 as unknown"];
+    let (code, out, seen) = home.typed(&["recover"], &phrases);
+    assert_eq!(code, Some(0), "{seen}");
+    assert!(
+        seen.contains("holds the old value") && out.contains("without proof"),
+        "{seen}{out}"
+    );
     home.plan("on");
 }
