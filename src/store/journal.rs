@@ -83,12 +83,17 @@ pub struct Attempt<'a> {
     pub simulated: bool,
     /// The module name from the profile.
     pub module: &'a str,
+    #[serde(serialize_with = "as_digits")]
     pub zone: ZoneId,
     pub field: &'a str,
     pub old_choice: &'a str,
     pub new_choice: &'a str,
     /// A fixed text, so that nothing read from a unit can get in.
     pub outcome: &'static str,
+}
+
+fn as_digits<S: serde::Serializer>(zone: &ZoneId, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&format!("{zone:04X}"))
 }
 
 /// The lines of one copy. A cut off last line is read as it will look once something is written

@@ -119,6 +119,22 @@ pub enum Command {
         #[arg(long, value_name = "ZONE")]
         accept: Vec<String>,
     },
+    /// Try what can be read and write a short text about this car for a public
+    /// test report, without identity data
+    Report {
+        /// Make and model, without a VIN or a plate
+        #[arg(long)]
+        car: Option<String>,
+        /// Model year
+        #[arg(long)]
+        year: Option<u16>,
+        /// Name of the adapter, as printed on it
+        #[arg(long)]
+        adapter: Option<String>,
+        /// Also ask this module of the profile; can be repeated
+        #[arg(long)]
+        module: Vec<String>,
+    },
     /// Serve MCP on stdio
     Mcp,
 }

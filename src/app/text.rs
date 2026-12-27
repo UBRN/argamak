@@ -4,7 +4,8 @@
 use crate::common::clean;
 use crate::knowledge::definitions::Decoded;
 use crate::read::{
-    Diff, Faults, Identified, Live, ModuleFaults, Ports, Profiles, Status, Written, Zones,
+    Check, Diff, Faults, Identified, Live, ModuleFaults, Ports, Profiles, Status, TestReport,
+    Written, Zones,
 };
 use std::fmt::Write as _;
 
@@ -297,4 +298,35 @@ pub fn diff(d: &Diff) -> (String, bool) {
     }
     notes(&mut out, &d.notes);
     (out, d.not_compared.is_empty())
+}
+
+/// A test report. What did not answer is a finding, not a failure of the command.
+pub fn report(r: &TestReport) -> (String, bool) {
+    let given = |value: &Option<String>| match value {
+        Some(text) => clean(text),
+        None => "NOT GIVEN, please add it".into(),
+    };
+    let mut out = format!(
+        "Argamak test report\nargamak {} on {}\nsource: {}\ncar: {}\nmodel year: {}\n\
+         adapter: {}\nconnection: {}\nprofile: {}\n",
+        r.version,
+        r.computer,
+        r.source.word(),
+        given(&r.about.car),
+        given(&r.about.year.map(|year| year.to_string())),
+        given(&r.about.adapter),
+        r.connection,
+        r.profile
+    );
+    let (good, bad): (Vec<&Check>, Vec<&Check>) = r.checks.iter().partition(|c| c.answered);
+    for (title, checks) in [("answered", good), ("did not answer", bad)] {
+        let _ = writeln!(out, "\n{title}:");
+        if checks.is_empty() {
+            out.push_str("  nothing\n");
+        }
+        for check in checks {
+            let _ = writeln!(out, "  {}: {}", check.what, clean(&check.detail));
+        }
+    }
+    (out, true)
 }

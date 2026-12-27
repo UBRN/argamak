@@ -531,7 +531,7 @@ fn neither_the_log_nor_a_result_says_whose_car_it_is() {
     let log = all_text(&garage.0, "attempts.jsonl");
     assert_eq!(log.lines().count(), 1);
     assert!(
-        log.contains("\"verified\"") && log.contains("welcome_light"),
+        log.contains("\"verified\"") && log.contains("\"zone\":\"2327\""),
         "{log}"
     );
     let results = serde_json::to_string(&(plan, done, shop.snapshots().unwrap())).unwrap();

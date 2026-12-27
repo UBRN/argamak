@@ -113,6 +113,20 @@ fn run(cli: Cli) -> Result<bool, String> {
             changing::restore(Start { config, store }, json, snapshot.as_deref())
         }
         Command::Recover { accept } => changing::recover(Start { config, store }, json, &accept),
+        Command::Report {
+            car,
+            year,
+            adapter,
+            module,
+        } => {
+            let about = read::About { car, year, adapter };
+            let mut open = || config.target.open();
+            let report = read::test_report(&config, about, &module, &mut open)?;
+            eprintln!(
+                "Read the text before you post it: no VIN, plate, serial number or name belongs in it."
+            );
+            print(json, &report, text::report)
+        }
         Command::Mcp => mcp::serve(Start { config, store }).map(|()| true),
     }
 }
