@@ -1,10 +1,9 @@
 //! What one module says it is.
 
 use super::choice::identify_variant;
-use super::zones::HIDDEN;
+use super::zones::{HIDDEN, holds_identity};
 use crate::car::{Config, Raw, Session};
 use crate::common::{Source, hex};
-use crate::knowledge::definitions::{data_looks_like_identity, is_identification};
 use crate::knowledge::{Module, VARIANT_IDENTIFIER};
 use crate::link::Transport;
 use serde::Serialize;
@@ -72,9 +71,7 @@ pub fn identify(
     let identifiers: Vec<Identifier> = reads
         .into_iter()
         .map(|raw| {
-            let secret = module.marks_identity(raw.did)
-                || is_identification(raw.did)
-                || matches!(&raw.data, Ok(data) if data_looks_like_identity(data));
+            let secret = holds_identity(module, raw.did, None, raw.data.as_deref().ok());
             let masked = raw.data.is_ok() && secret && !show_identity;
             let ok = raw.data.is_ok();
             let (shown, reason) = match raw.data {

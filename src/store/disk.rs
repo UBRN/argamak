@@ -86,7 +86,7 @@ pub(crate) fn append_line(path: &Path, line: &[u8]) -> Result<(), StoreError> {
 /// Writes `dir/file` so that it is either whole or absent. A name that is taken is an error of the
 /// kind `AlreadyExists`. The file system has to support hard links, which FAT and exFAT do not.
 ///
-/// A temporary file left by a failed or killed write stays where it is.
+/// A temporary file left by a killed write stays where it is.
 pub(crate) fn write_new(dir: &Path, file: &str, bytes: &[u8]) -> Result<(), StoreError> {
     let mut number = 0u32;
     let (temp, mut handle) = loop {
@@ -102,15 +102,17 @@ pub(crate) fn write_new(dir: &Path, file: &str, bytes: &[u8]) -> Result<(), Stor
             Err(error) => return Err(failed("create", &temp)(error)),
         }
     };
-    handle
+    let target = dir.join(file);
+    let named = handle
         // The mode given at creation can be narrowed by the umask.
         .set_permissions(Permissions::from_mode(0o600))
         .and_then(|()| handle.write_all(bytes))
         .and_then(|()| handle.sync_all())
-        .map_err(failed("write", &temp))?;
-    let target = dir.join(file);
-    // Unlike a rename, a link fails when the name is taken, so nothing is ever replaced.
-    fs::hard_link(&temp, &target).map_err(failed("name", &target))?;
-    fs::remove_file(&temp).map_err(failed("remove", &temp))?;
+        .map_err(failed("write", &temp))
+        // Unlike a rename, a link fails when the name is taken, so nothing is ever replaced.
+        .and_then(|()| fs::hard_link(&temp, &target).map_err(failed("write", &target)));
+    // What is left without a name is of no use, whether that worked or not.
+    let removed = fs::remove_file(&temp).map_err(failed("remove", &temp));
+    named.and(removed)?;
     sync_dir(dir)
 }

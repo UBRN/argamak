@@ -1,5 +1,6 @@
 //! Compares two backups of one module, without any connection to a car.
 
+use super::zones::holds_identity;
 use crate::common::{Source, from_hex, parse_zone_id};
 use crate::knowledge;
 use crate::knowledge::definitions::{self, Decoded, ZoneFile, zone_file};
@@ -112,15 +113,13 @@ pub fn diff(a: &Path, b: &Path, zones_dir: Option<&Path>) -> Result<Diff, String
         let names = entries.iter().flatten().map(|z| z.name.as_str());
         let definition = definitions.as_ref().and_then(|file| file.zones.get(&did));
         // A backup holds no identity data, but a file can be edited.
-        let data = |z: &Saved| z.raw.as_deref().and_then(from_hex).unwrap_or_default();
-        let masked = definitions::is_identification(did)
-            || module.marks_identity(did)
-            || definition.is_some_and(|d| d.looks_like_identity(did))
+        let data = |z: &Saved| z.raw.as_deref().and_then(from_hex);
+        let masked = holds_identity(&module, did, definition, None)
             || names.clone().any(definitions::has_identity_word)
             || entries
                 .iter()
                 .flatten()
-                .any(|z| definitions::data_looks_like_identity(&data(z)));
+                .any(|z| holds_identity(&module, did, None, data(z).as_deref()));
         let looks_identity = |text: &str| definitions::data_looks_like_identity(text.as_bytes());
         let side = |entry: Option<&Saved>, which: &str| match entry {
             Some(Saved { raw: Some(raw), .. }) => Ok(raw.clone()),

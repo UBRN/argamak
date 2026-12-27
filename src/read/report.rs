@@ -6,7 +6,7 @@ use crate::car::Config;
 use crate::common::Source;
 use crate::knowledge::VARIANT_IDENTIFIER;
 use crate::knowledge::definitions::data_looks_like_identity;
-use crate::link::{Target, Transport};
+use crate::link::Transport;
 use serde::Serialize;
 
 /// What only the person knows.
@@ -128,11 +128,7 @@ pub fn test_report(
         version: env!("CARGO_PKG_VERSION"),
         computer: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         about,
-        connection: match config.target {
-            Target::Simulator { .. } => "simulator",
-            Target::Serial { .. } => "serial port",
-            Target::Ble { .. } => "Bluetooth LE",
-        },
+        connection: config.target.kind(),
         profile: config.profile.id.clone(),
         checks,
     })

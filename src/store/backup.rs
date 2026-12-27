@@ -1,12 +1,10 @@
 //! The file that `argamak backup` writes: the raw zones of one module, without identity data. It is
 //! made for a person to keep and compare, so it is plain JSON. For a way back, see snapshots.
 
+use super::disk;
 use crate::common::{MAX_FILE_BYTES, Source, clean, from_hex, parse_zone_id, read_bounded, stamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions, Permissions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const FORMAT: u32 = 1;
@@ -61,38 +59,18 @@ pub struct Backup {
     pub omitted: Vec<Omitted>,
 }
 
-/// Writes `bytes` to a file that did not exist, readable by the owner only.
-/// The file appears complete or not at all.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    let written = file
-        .set_permissions(Permissions::from_mode(0o600))
-        .and_then(|()| file.write_all(bytes))
-        .and_then(|()| file.sync_all())
-        // Unlike a rename, a hard link fails if the name is taken.
-        .and_then(|()| fs::hard_link(&temporary, path));
-    let _ = fs::remove_file(&temporary);
-    written
-}
-
 impl Backup {
     /// Writes a new file into `dir` and gives its path.
     pub fn write(&self, dir: &Path, taken_at: u64) -> Result<PathBuf, String> {
-        let path = dir.join(format!(
+        let file = format!(
             "{}-{}-{}-{}.json",
             self.profile,
             self.module,
             self.source.word(),
             stamp(taken_at)
-        ));
-        let text = encode(self)?;
-        write_new(&path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        Ok(path)
+        );
+        disk::write_new(dir, &file, &encode(self)?).map_err(|e| e.to_string())?;
+        Ok(dir.join(file))
     }
 }
 
@@ -186,11 +164,13 @@ mod tests {
 
     #[test]
     fn an_existing_file_is_never_overwritten() {
-        let path = std::env::temp_dir().join(format!("argamak-new-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        write_new(&path, b"first").unwrap();
-        assert!(write_new(&path, b"second").is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"first");
-        std::fs::remove_file(path).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        disk::write_new(dir.path(), "backup.json", b"first").unwrap();
+        let again = disk::write_new(dir.path(), "backup.json", b"second");
+        assert!(again.unwrap_err().to_string().contains("backup.json"));
+        let kept = std::fs::read(dir.path().join("backup.json")).unwrap();
+        assert_eq!(kept, b"first");
+        // nor does the attempt leave a file of its own behind
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

@@ -39,15 +39,23 @@ pub struct Zones {
 
 pub(super) const HIDDEN: &str = "hidden: may identify the car or a person";
 
-/// Whether what a zone holds must stay hidden, going by its number and its definition.
-pub fn is_identity(module: &Module, did: ZoneId, zone: &Zone) -> bool {
-    module.marks_identity(did) || zone.looks_like_identity(did)
+/// Whether an answer must stay hidden: by its number, by its definition when there is one, or by
+/// what came. Every operation that shows or saves bytes of a module asks this.
+pub(super) fn holds_identity(
+    module: &Module,
+    did: ZoneId,
+    zone: Option<&Zone>,
+    data: Option<&[u8]>,
+) -> bool {
+    module.marks_identity(did)
+        || definitions::is_identification(did)
+        || zone.is_some_and(|zone| zone.looks_like_identity(did))
+        || data.is_some_and(definitions::data_looks_like_identity)
 }
 
 fn present(module: &Module, zone: &Zone, raw: Raw, show_identity: bool) -> ZoneReading {
-    let found_in_data =
-        matches!(&raw.data, Ok(data) if definitions::data_looks_like_identity(data));
-    let identity = is_identity(module, raw.did, zone) || found_in_data;
+    let data = raw.data.as_deref().ok();
+    let identity = holds_identity(module, raw.did, Some(zone), data);
     let mut reading = ZoneReading {
         zone: format!("{:04X}", raw.did),
         name: zone.name.clone(),

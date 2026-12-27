@@ -1,10 +1,9 @@
 //! Saving the raw zones of one module to a new file.
 
 use super::choice::{Definitions, plan_zones};
-use super::zones::is_identity;
+use super::zones::holds_identity;
 use crate::car::{Config, Raw};
 use crate::common::{Source, hex, now, utc};
-use crate::knowledge::definitions::{data_looks_like_identity, is_identification};
 use crate::link::Transport;
 use crate::store::backup::{Backup, FORMAT, Identification, Omitted, Saved};
 use serde::Serialize;
@@ -47,9 +46,7 @@ pub fn save_backup(
     for &did in &module.identify {
         let read = identified.take_if(|raw| raw.did == did);
         let data = read.unwrap_or_else(|| opened.session.read(did)).data;
-        let secret = module.marks_identity(did)
-            || is_identification(did)
-            || matches!(&data, Ok(data) if data_looks_like_identity(data));
+        let secret = holds_identity(module, did, None, data.as_deref().ok());
         let (raw, error) = match data {
             Ok(_) if secret => (None, Some(HIDDEN.to_owned())),
             Ok(data) => (Some(hex(&data)), None),
@@ -65,7 +62,7 @@ pub fn save_backup(
     let mut dids = Vec::new();
     for (&did, zone) in &file.zones {
         // Identity zones are not even read.
-        if is_identity(module, did, zone) {
+        if holds_identity(module, did, Some(zone), None) {
             omitted.push(Omitted {
                 zone: format!("{did:04X}"),
                 reason: HIDDEN.into(),
@@ -81,7 +78,7 @@ pub fn save_backup(
     for raw in reads {
         let zone = format!("{:04X}", raw.did);
         let (data, error) = match raw.data {
-            Ok(data) if data_looks_like_identity(&data) => {
+            Ok(data) if holds_identity(module, raw.did, None, Some(&data)) => {
                 omitted.push(Omitted {
                     zone,
                     reason: HIDDEN.into(),

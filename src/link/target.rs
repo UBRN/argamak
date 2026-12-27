@@ -27,7 +27,16 @@ impl Target {
     pub fn source(&self) -> Source {
         match self {
             Target::Simulator { .. } => Source::Simulator,
-            Target::Serial { .. } | Target::Ble { .. } => Source::Vehicle,
+            _ => Source::Vehicle,
+        }
+    }
+
+    /// The kind of link, for a report. It never names the port or the adapter.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Target::Simulator { .. } => "simulator",
+            Target::Serial { .. } => "serial port",
+            Target::Ble { .. } => "Bluetooth LE",
         }
     }
 
@@ -70,7 +79,7 @@ impl Target {
     fn changeable(&self) -> Result<&Option<PathBuf>, String> {
         match self {
             Target::Simulator { memory } => Ok(memory),
-            Target::Serial { .. } | Target::Ble { .. } => Err(format!(
+            _ => Err(format!(
                 "settings can be changed in the simulator only, not through {}. This version of \
                  argamak has no way to change a real car, and no option opens one. Nothing was \
                  opened or sent. Leave out --port and --ble to try it on the simulator",
