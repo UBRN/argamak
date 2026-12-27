@@ -70,7 +70,7 @@ One `[[modules]]` block for each control unit, with `sources`, `origin` and `evi
 | `identify` | no | identification identifiers to read, only from F080 to F1FF |
 | `identity` | no | zones whose content must stay hidden, such as F190 (the VIN) and F18C (the serial number). Both are needed when the settings of the module can be read |
 | `codes` | no | `true` if its fault codes may be read |
-| `safety` | for these | `true` for brakes, stability, steering, airbag and driver assistance; a test looks at the name and the label. Give such a module `codes = true` or nothing, and name two sources |
+| `safety` | yes | `true` for brakes, stability, steering, airbag and driver assistance, otherwise `false`. A test looks at the name and the label, but it cannot know every name: when in doubt, say `true`. Give such a module `codes = true` or nothing, and name two sources |
 | `live` | no | zones that change by themselves, such as a voltage or a counter |
 | `zone_file` | no | name of a definition file in a PyPSADiag copy, when the unit comes in one kind |
 
@@ -139,6 +139,7 @@ label = "Body computer"
 tx = "7A0"
 rx = "7A8"
 pins = "6/14"
+safety = false
 identify = ["F080"]
 identity = ["F18C", "F190"]
 codes = true

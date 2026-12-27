@@ -39,9 +39,8 @@ pub struct Module {
     /// Whether fault codes may be read from the module.
     #[serde(default)]
     pub codes: bool,
-    /// Brakes, airbag, steering: a refusal stands, and no extended session is
-    /// asked for.
-    #[serde(default)]
+    /// Brakes, stability, airbag, steering, driver assistance: a refusal stands, and no extended session
+    /// is asked for. There is no default: whoever adds a module has to decide.
     pub safety: bool,
     /// Zones that hold the vehicle identity or a serial number.
     #[serde(default, with = "written::zones")]

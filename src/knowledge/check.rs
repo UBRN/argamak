@@ -40,8 +40,9 @@ const NEVER_WORDS: [&str; 30] = [
 ];
 
 /// Words of modules that only give their fault codes: airbags, brakes, stability, steering and driver
-/// assistance. A short one has to be the whole word.
-const SAFETY_WORDS: [&str; 17] = [
+/// assistance. A short one has to be the whole word. The list cannot know every name, which is why each
+/// module has to say `safety` itself.
+const SAFETY_WORDS: [&str; 25] = [
     "airbag",
     "restraint",
     "srs",
@@ -59,6 +60,14 @@ const SAFETY_WORDS: [&str; 17] = [
     "collision",
     "radar",
     "camera",
+    "adas",
+    "lane",
+    "safety",
+    "occupant",
+    "acc",
+    "dsc",
+    "lidar",
+    "parking",
 ];
 
 fn words(text: &str) -> Vec<String> {
@@ -434,6 +443,7 @@ name = "body"
 label = "Body computer"
 tx = "7A0"
 rx = "7A8"
+safety = false
 identity = ["F18C", "F190"]
 evidence = "documented"
 origin = "MIT"
@@ -546,12 +556,10 @@ fn a_bad_entry_is_rejected_for_what_is_wrong_with_it() {
         ("length = 1", "length = 9", "one frame"),
         ("length = 1", "length = 1\nbyte = 1", "outside its zone"),
         ("name = \"on\"", "name = \"off\"", "one name"),
+        // Nobody may forget to say it, whatever the module is called.
+        ("safety = false\n", "", "safety"),
         ("status = ", "colour = \"red\"\nstatus = ", "colour"),
-        (
-            "label = \"Body computer\"",
-            "label = \"Body computer\"\nsafety = true",
-            "safety",
-        ),
+        ("safety = false", "safety = true", "gives fault codes only"),
         ("parts = [\"9999999980\"]\n", "", "recognised"),
         ("id = \"psa-pebble\"", "id = \"pebble\"", "brand"),
         (
@@ -572,6 +580,26 @@ fn a_bad_entry_is_rejected_for_what_is_wrong_with_it() {
         assert_ne!(text, GOOD, "{from}");
         let found = judged(&text).join("; ");
         assert!(found.contains(why), "{from} -> {to}: {found}");
+    }
+}
+
+/// Names that a workshop uses for modules that only give their fault codes.
+#[test]
+fn a_safety_module_is_noticed_by_its_common_names() {
+    for (name, label) in [
+        ("adas", "ADAS unit"),
+        ("lane_keeping", "Lane keeping"),
+        ("passive_safety", "Passive safety"),
+        ("acc", "ACC"),
+        ("dsc", "DSC"),
+        ("parking", "Parking aid"),
+        ("ocs", "Occupant sensing"),
+        ("front", "Front lidar"),
+    ] {
+        let text = GOOD.replace("name = \"body\"", &format!("name = \"{name}\""));
+        let text = text.replace("Body computer", label);
+        let found = judged(&text).join("; ");
+        assert!(found.contains("needs safety = true"), "{label}: {found}");
     }
 }
 
