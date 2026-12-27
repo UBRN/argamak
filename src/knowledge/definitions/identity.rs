@@ -9,7 +9,7 @@ use crate::common::ZoneId;
 const IDENTITY_WORDS: [&str; 7] = ["eid", "pin", "plate", "ssid", "mac", "phone", "address"];
 
 /// The same, wherever they appear inside a word: names are often run together.
-const IDENTITY_PARTS: [&str; 10] = [
+const IDENTITY_PARTS: [&str; 11] = [
     "serial",
     "vincode",
     "vinnumber",
@@ -20,6 +20,8 @@ const IDENTITY_PARTS: [&str; 10] = [
     "msisdn",
     "password",
     "immatriculation",
+    // who coded the unit, where and when
+    "traceability",
 ];
 
 /// The words of a name: "UnitSerialNumber" and "unit_serial-number" alike.

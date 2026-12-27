@@ -316,3 +316,20 @@ fn a_mistyped_phrase_does_not_lead_to_closing_without_proof() {
     let refused = home.run(&["plan", "bsi", "2327", "welcome_light", "on"]);
     assert!(String::from_utf8_lossy(&refused.stderr).contains("run recover"));
 }
+
+#[test]
+fn a_plan_file_cannot_send_control_codes_to_the_terminal() {
+    let home = Home::new("control-codes");
+    let plan = home.plan("on");
+    let file = home.0.join(format!("store/first/plans/{plan}.plan"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let spoiled = text.replace("\"welcome_light\"", "\"\\u001b[2Jwelcome\\u202e_light\"");
+    assert_ne!(text, spoiled);
+    std::fs::write(&file, spoiled).unwrap();
+    let (code, _, seen) = home.typed(&["apply", &plan], &[LIGHT_ON]);
+    assert_eq!(code, Some(1));
+    assert!(
+        !seen.contains('\u{1b}') && !seen.contains('\u{202e}'),
+        "{seen:?}"
+    );
+}

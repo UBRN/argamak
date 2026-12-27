@@ -11,13 +11,16 @@ pub use files::{load_definitions, zone_file};
 pub use identity::{data_looks_like_identity, has_identity_word, is_identification};
 
 use crate::common::{MAX_FILE_BYTES, ZoneId, clean, parse_zone_id};
-use field::Field;
+use field::{Field, SharedChoices, read_shared};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The largest known zone file has 516 zones.
 pub const MAX_ZONES: usize = 2000;
+
+/// The largest known zone file has 839 fields.
+const MAX_FIELDS: usize = 10_000;
 
 /// An object's entries as written: a map would silently drop repeated keys.
 struct Entries(Vec<(String, Value)>);
@@ -65,7 +68,7 @@ pub struct ZoneFile {
     pub rx: String,
     pub zones: BTreeMap<ZoneId, Zone>,
     pub include: Option<String>,
-    enums: BTreeMap<String, Value>,
+    shared: SharedChoices,
 }
 
 #[derive(Debug)]
@@ -89,7 +92,7 @@ pub fn parse_zone_file(text: &str) -> Result<ZoneFile, String> {
         rx: clean(&root.rx_id),
         zones: BTreeMap::new(),
         include: root.include_zone_object,
-        enums: root.enums,
+        shared: read_shared(&root.enums),
     };
     file.zones = file.read_zones(&root.zones)?;
     Ok(file)
@@ -140,6 +143,9 @@ impl ZoneFile {
                 return Err(bad("appears twice"));
             }
         }
+        if zones.values().map(|zone| zone.fields.len()).sum::<usize>() > MAX_FIELDS {
+            return Err(format!("more than {MAX_FIELDS} fields in one file"));
+        }
         Ok(zones)
     }
 
@@ -161,7 +167,7 @@ impl ZoneFile {
             }
             return;
         }
-        out.push(Field::read(entry, name, &self.enums));
+        out.push(Field::read(entry, name, &self.shared));
     }
 }
 

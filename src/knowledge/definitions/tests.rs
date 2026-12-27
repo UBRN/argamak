@@ -416,3 +416,50 @@ fn included_zones_replace_those_of_the_file() {
     assert_eq!(file.zones.len(), 2);
     assert!(file.add_included("[]").is_err());
 }
+
+#[test]
+fn a_scaled_value_that_is_no_number_has_a_reason() {
+    let text = json!({"zones": {"A001": {"name": "Big", "form_type": "string", "byte": 0,
+        "mask": "11111111", "scale": 1e308}}});
+    let file = parse_zone_file(&text.to_string()).unwrap();
+    let decoded = file.zones[&0xA001].decode(&[200]).remove(0);
+    assert_eq!(decoded.decoded, None);
+    assert!(decoded.reason.unwrap().contains("too large"));
+}
+
+/// A small file could otherwise use up the memory of the computer.
+#[test]
+fn a_file_with_absurd_numbers_of_fields_or_choices_is_not_decoded() {
+    let field = json!({"form_type": "checkbox", "byte": 0});
+    let many = json!({"zones": {"A001": {"form_type": "multi",
+        "params": vec![field; 10_001]}}});
+    let error = parse_zone_file(&many.to_string()).unwrap_err();
+    assert!(error.contains("fields"), "{error}");
+
+    let choice = json!({"value": "0", "name": "Off"});
+    let long = json!({
+        "enums": {"all": vec![choice.clone(); 1_001], "few": [choice]},
+        "zones": {"A001": {"form_type": "multi", "params": [
+            {"form_type": "combobox", "byte": 0, "mask": "1", "params_ref": "all"},
+            {"form_type": "combobox", "byte": 0, "mask": "1", "params_ref": "few"},
+            {"form_type": "combobox", "byte": 0, "mask": "1", "params_ref": "none"},
+        ]}}
+    });
+    let file = parse_zone_file(&long.to_string()).unwrap();
+    let decoded = file.zones[&0xA001].decode(&[0]);
+    assert!(decoded[0].reason.as_ref().unwrap().contains("too long"));
+    assert_eq!(decoded[1].decoded, Some(json!("Off")));
+    assert!(decoded[2].reason.as_ref().unwrap().contains("missing"));
+}
+
+#[test]
+fn the_record_of_who_coded_a_unit_is_identity() {
+    let text = json!({"zones": {
+        "2901": {"name": "Secure Traceability Value", "form_type": "string", "byte": 0}}});
+    let file = parse_zone_file(&text.to_string()).unwrap();
+    assert!(file.zones[&0x2901].looks_like_identity(0x2901));
+    let psa = crate::knowledge::load("psa-aee2010").unwrap();
+    for module in ["bsi", "ivi"] {
+        assert!(psa.module(module).unwrap().marks_identity(0x2901));
+    }
+}

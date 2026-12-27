@@ -33,10 +33,21 @@ pub fn fault_code(high: u8, low: u8) -> String {
     format!("{letter}{}{:X}{low:02X}", (high >> 4) & 0x3, high & 0xF)
 }
 
-/// Escapes characters that could forge or hide text on a terminal.
+/// Whether a character can forge or hide text: control codes, marks that turn the direction of
+/// writing, and characters that nobody sees but a program reads.
+fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}')
+}
+
+/// Escapes characters that could forge or hide text, on a terminal or before an assistant.
 pub fn clean(text: &str) -> String {
-    let unsafe_char =
-        |c: char| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
     text.chars()
         .map(|c| match unsafe_char(c) {
             true => c.escape_unicode().to_string(),
@@ -65,5 +76,29 @@ mod tests {
         for bad in ["0", "0AF1", "+A", "zz"] {
             assert_eq!(from_hex(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn what_could_forge_or_hide_text_is_shown_as_its_number() {
+        for c in [
+            '\u{1B}',
+            '\n',
+            '\u{61C}',
+            '\u{200B}',
+            '\u{200E}',
+            '\u{2028}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{FEFF}',
+            '\u{E0041}',
+        ] {
+            assert_eq!(
+                clean(&format!("a{c}b")),
+                format!("a{}b", c.escape_unicode())
+            );
+        }
+        let plain = "Türkçe, \u{5B57}, 21 \u{B0}C";
+        assert_eq!(clean(plain), plain);
     }
 }

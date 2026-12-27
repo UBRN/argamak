@@ -391,6 +391,26 @@ fn an_error_about_the_store_does_not_say_where_it_is() {
     std::fs::remove_dir_all(store).unwrap();
 }
 
+/// The second directory may be a link to another disk, whose name can be a person's.
+#[test]
+fn an_error_about_a_linked_store_directory_does_not_say_where_it_leads() {
+    let store = scratch("mcp-linked");
+    let elsewhere = scratch("mcp-backup-of-jane");
+    std::os::unix::fs::symlink(&elsewhere, store.join("second")).unwrap();
+    // A directory where a file has to be.
+    std::fs::create_dir(elsewhere.join("journal.log")).unwrap();
+    let mut mcp = Session::start(&["--store", store.to_str().unwrap()]);
+    mcp.hello();
+    let error = mcp.call("create_plan", plan_arguments(None));
+    let text = error.to_string();
+    assert!(
+        !text.contains("jane") && text.contains("journal.log"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(store).unwrap();
+    std::fs::remove_dir_all(elsewhere).unwrap();
+}
+
 #[test]
 fn a_change_of_a_real_car_cannot_even_be_planned() {
     let store = scratch("mcp-vehicle");

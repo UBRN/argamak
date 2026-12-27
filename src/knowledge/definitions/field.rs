@@ -5,6 +5,7 @@ use crate::common::clean;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The keys of a field that are understood or that only concern display and
 /// editing. Any other key may change what the bytes mean.
@@ -51,6 +52,9 @@ pub struct Field {
     mask: Option<String>,
     params: Option<Vec<Choice>>,
     params_ref: Option<String>,
+    /// The list that `params_ref` names.
+    #[serde(skip)]
+    shared: Option<Arc<[Choice]>>,
     available_logic: Option<String>,
     #[serde(rename = "zoneLength")]
     zone_length: Option<Lengths>,
@@ -82,12 +86,28 @@ impl Lengths {
     }
 }
 
+/// One value of a list, and what it means.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct Choice {
+pub struct Choice {
     name: String,
     value: Option<String>,
     mask: Option<String>,
+}
+
+/// The longest known list has 177 choices.
+const MAX_CHOICES: usize = 1000;
+
+/// The lists of choices that several fields use, by name. A field holds a list and not a copy: a
+/// file can name one list thousands of times. `None` stands for a list that is not understood.
+pub type SharedChoices = BTreeMap<String, Option<Arc<[Choice]>>>;
+
+pub fn read_shared(lists: &BTreeMap<String, Value>) -> SharedChoices {
+    let read = |list| Vec::<Choice>::deserialize(list).ok().map(Arc::from);
+    let lists = lists.iter();
+    lists
+        .map(|(name, list)| (name.clone(), read(list)))
+        .collect()
 }
 
 fn mask_value(mask: &str) -> Option<u128> {
@@ -104,7 +124,7 @@ const TOO_SHORT: &str = "the zone data is too short for this field";
 impl Field {
     /// Reads one field of a definition. One that is not understood stays in the list and decodes to
     /// nothing. `shared` holds the lists of choices that several fields use.
-    pub fn read(entry: &Value, name: &str, shared: &BTreeMap<String, Value>) -> Field {
+    pub fn read(entry: &Value, name: &str, shared: &SharedChoices) -> Field {
         let mut field = Field::deserialize(entry).unwrap_or_else(|_| Field {
             problem: Some("the definition is not understood".into()),
             ..Field::default()
@@ -119,14 +139,21 @@ impl Field {
         if field.params.is_none()
             && let Some(wanted) = &field.params_ref
         {
-            let list = shared.get(wanted);
-            field.params = list.and_then(|list| Vec::deserialize(list).ok());
-            if field.params.is_none() {
+            field.shared = shared.get(wanted).cloned().flatten();
+            if field.shared.is_none() {
                 field.problem = Some("the shared list of choices is missing".into());
             }
         }
+        if field.choices().len() > MAX_CHOICES {
+            field.problem = Some("the list of choices is too long".into());
+        }
         field.name = clean(name);
         field
+    }
+
+    fn choices(&self) -> &[Choice] {
+        let own = self.params.as_deref();
+        own.or(self.shared.as_deref()).unwrap_or_default()
     }
 
     pub fn value(&self, data: &[u8]) -> Result<Value, String> {
@@ -215,9 +242,8 @@ impl Field {
         // Compared where it stands, not shifted, as in the original.
         let current = number(bytes) & mask;
         let choices: Vec<(u128, &str)> = self
-            .params
+            .choices()
             .iter()
-            .flatten()
             .filter_map(|choice| {
                 let wanted = match (&choice.value, &choice.mask) {
                     (Some(value), None) => u128::from_str_radix(value, 16).ok(),
@@ -285,7 +311,10 @@ impl Field {
                     Some(places) => format!("{value:.places$}").parse().unwrap_or(value),
                     None => value,
                 };
-                Ok(Value::from(value))
+                match value.is_finite() {
+                    true => Ok(Value::from(value)),
+                    false => Err("the scaled value is too large".into()),
+                }
             }
             None if self.offset.is_some() || self.decimals.is_some() => {
                 Err("an offset or decimals without a scale".into())

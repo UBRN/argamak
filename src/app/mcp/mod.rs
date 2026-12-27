@@ -116,10 +116,14 @@ impl Server {
 /// The text without the paths of the store and of the home directory: a client has no use for them,
 /// and they can hold a person's name.
 fn without_places(text: &str, store: Option<&Path>) -> String {
-    let full = store.and_then(|store| store.canonicalize().ok());
+    // Each of the two directories may be a link to another place.
+    let full = |part: &str| store.and_then(|store| store.join(part).canonicalize().ok());
+    let (first, second, all) = (full("first"), full("second"), full(""));
     let home = std::env::home_dir();
     let places = [
-        (full.as_deref(), "the store"),
+        (first.as_deref(), "the store/first"),
+        (second.as_deref(), "the store/second"),
+        (all.as_deref(), "the store"),
         (store, "the store"),
         (home.as_deref(), "~"),
     ];

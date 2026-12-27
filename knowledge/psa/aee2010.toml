@@ -20,7 +20,8 @@ rx = "652"
 pins = "3/8"
 identify = ["F080"]
 codes = true
-identity = ["F18C", "F190"]
+# 2901 is the record of who coded the unit, where and when.
+identity = ["2901", "F18C", "F190"]
 # The supply voltage the unit measures, and the mileage.
 live = ["DA44", "DBA2"]
 evidence = "documented"
@@ -190,7 +191,8 @@ rx = "664"
 pins = "3/8"
 identify = ["F080"]
 codes = true
-identity = ["F18C", "F190"]
+# 2901 is the record of who coded the unit, where and when.
+identity = ["2901", "F18C", "F190"]
 evidence = "documented"
 origin = "Apache-2.0"
 sources = [
