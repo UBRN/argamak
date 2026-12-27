@@ -152,9 +152,9 @@ impl<T: Transport + ?Sized> Elm<T> {
     /// Sends a request and checks each control unit's reply against it. A unit
     /// that says it is busy is asked again, after growing pauses.
     pub fn request(&mut self, request: &Request) -> Result<Answers, ElmError> {
-        // Fault codes, test results and the vehicle number can take a unit seconds, and by default the
+        // Fault codes, what was kept with them, test results and the vehicle number can take a unit seconds, and by default the
         // adapter stops listening soon after the last frame, which may be "response pending".
-        if matches!(request.service(), 0x03 | 0x06 | 0x07 | 0x09 | 0x0A) {
+        if matches!(request.service(), 0x02 | 0x03 | 0x06 | 0x07 | 0x09 | 0x0A) {
             self.wait_longer()?;
         }
         let mut answers = self.ask(request)?;

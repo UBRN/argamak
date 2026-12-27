@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { connect } from "../bluetooth.js";
-import { load } from "../core.js";
+import { CoreError, load } from "../core.js";
 import { FakeAdapter } from "./car.js";
 
 const core = await load(await readFile(new URL("../argamak.wasm", import.meta.url)));
@@ -93,6 +93,50 @@ test("nothing more goes over a connection that was left uncertain", async () => 
   };
   await assert.rejects(core.ask({ ask: "status" }, link), /out of range/);
   assert.deepEqual([closed, link.open], [1, false]);
+});
+
+test("a radio that lets go slowly is connected to again", async () => {
+  const { adapter, link } = await through({ answers: { "03": "STOPPED" }, letGo: 400 });
+  await core.ask({ ask: "faults" }, link);
+  assert.equal((await core.ask({ ask: "status" }, link)).car_answers, true);
+  assert.equal(link.open, true);
+  assert.ok(adapter.sent.lastIndexOf("(connected)") > adapter.sent.indexOf("03"));
+});
+
+test("leaving while a connection is renewed ends it", async () => {
+  const { adapter, link } = await through({ answers: { "03": "STOPPED" }, letGo: 100 });
+  await core.ask({ ask: "faults" }, link);
+  const asked = core.ask({ ask: "status" }, link);
+  setTimeout(() => link.close(), 20);
+  await assert.rejects(asked, /closed/);
+  await new Promise((done) => setTimeout(done, 700));
+  assert.deepEqual([link.open, adapter.gatt.connected], [false, false]);
+  assert.equal(adapter.sent.at(-1), "03");
+});
+
+test("a write or a connection that never ends holds nothing else up", async () => {
+  const { adapter, link } = await through({});
+  adapter.hangs = "write";
+  const stuck = core.ask({ ask: "status" }, link);
+  assert.equal((await core.ask({ ask: "status" })).source, "simulator");
+  await assert.rejects(stuck, /did not take it/);
+  const silent = new FakeAdapter({ hangs: "connect" });
+  await assert.rejects(connect(core, silent.bluetooth, { attach: 50 }), /in time/);
+});
+
+test("a core that broke leaves no trust in the connection", async () => {
+  // The smallest module that has what the page uses, and breaks when it is asked.
+  const breaks = Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0, 0, 0, 1, 5, 1, 0x60, 1, 0x7f, 0, 3, 2, 1, 0, 5, 3, 1, 0, 1, 7, 0x10, 2, 6,
+    ...new TextEncoder().encode("memory"), 2, 0, 3, ...new TextEncoder().encode("ask"), 0, 0, 10, 5, 1, 3, 0, 0, 0x0b,
+  ]);
+  const broken = await load(breaks);
+  let renewed = 0;
+  const link = { name: "IOS-Vlink", renew: async () => (renewed += 1) };
+  const trap = await broken.ask({ ask: "status" }, link).catch((cause) => cause);
+  assert.ok(trap instanceof Error && !(trap instanceof CoreError));
+  await assert.rejects(broken.ask({ ask: "status" }, link));
+  assert.equal(renewed, 1);
 });
 
 test("a wait ends when its time is over, and the page goes on in the meantime", async () => {

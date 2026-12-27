@@ -8,6 +8,12 @@ pub(super) fn data_length(pid: u8) -> Option<usize> {
     if pid.is_multiple_of(0x20) || matches!(pid, 0x4F | 0x50) {
         return Some(4);
     }
+    // The warning light with the self-tests, and the code of a freeze frame.
+    match pid {
+        0x01 => return Some(4),
+        0x02 => return Some(2),
+        _ => {}
+    }
     value_of(pid).map(|s| s.formula.length())
 }
 

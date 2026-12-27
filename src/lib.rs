@@ -36,7 +36,7 @@
     )
 )]
 
-// In a web page there is only reading: what changes something and what is kept on disk stay out.
+// In a web page there is only reading: what plans and applies changes and what is kept on disk stay out.
 pub mod app;
 pub mod car;
 #[cfg(not(target_family = "wasm"))]

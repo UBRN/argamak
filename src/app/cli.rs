@@ -228,17 +228,31 @@ fn keep_everything(
     for name in modules {
         config.profile.module(name)?;
     }
-    let mut file = new_private_file(path, "full reading")?;
+    new_private_file(path, "full reading")?;
     let mut keep = |full: &read::FullRead| {
         let text = serde_json::to_string_pretty(full).map_err(|e| e.to_string())? + "\n";
-        write_again(&mut file, &text).map_err(|e| {
+        write_again(path, &text).map_err(|e| {
             format!(
-                "the full reading could not be written: {e}. Nothing more was asked; {} is not whole",
+                "the full reading could not be written: {e}. Nothing more was asked; {} has what was read before",
                 path.display()
             )
         })
     };
-    let full = read::full_read(config, modules, &mut || links.open(), &mut keep)?;
+    let mut opened = false;
+    let mut open = || links.open().inspect(|_| opened = true);
+    let full = read::full_read(config, modules, &mut open, &mut keep).map_err(|reason| {
+        if opened {
+            return reason;
+        }
+        // Nothing was read, so the name is free for the next try.
+        match std::fs::remove_file(path) {
+            Ok(()) => reason,
+            Err(e) => format!(
+                "{reason}. {} is empty and could not be removed: {e}",
+                path.display()
+            ),
+        }
+    })?;
     aside(
         "The file holds the VIN, serial numbers and settings. Keep it for yourself; `argamak report` \
          writes a text that can be shared.\n",

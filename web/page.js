@@ -15,8 +15,10 @@ let core;
 let link = null;
 /** Counts connections, so that what comes late from an old one is dropped. */
 let visit = 0;
-let watching = false;
+/** The round of live values that runs, or `null`. */
+let watching = null;
 
+/** What went wrong with the connection. What went wrong with a reading stands in its own list. */
 function say(text) {
   problem.textContent = text ?? "";
   problem.hidden = !text;
@@ -42,11 +44,12 @@ function row(name, value, { unit, wrong, big } = {}) {
   return line;
 }
 
+const source = (found) => row("Source", found.source === "simulator" ? "Simulated car, invented values" : link.name);
 const notes = (found) => (found.notes ?? []).map((note) => row("Note", note));
 
 function showStatus(found) {
-  at("status").replaceChildren(
-    row("Source", found.source === "simulator" ? "Simulated car, invented values" : link.name),
+  return [
+    source(found),
     row("Adapter", found.adapter),
     found.voltage === null
       ? row("Voltage", found.voltage_reason, { wrong: true })
@@ -55,7 +58,7 @@ function showStatus(found) {
       ? row("Car", `answers (${found.control_units.join(", ")})`)
       : row("Car", found.car_reason, { wrong: true }),
     ...notes(found),
-  );
+  ];
 }
 
 function showFaults(found) {
@@ -70,7 +73,7 @@ function showFaults(found) {
     // Codes of a list that is not whole are shown as that.
     return [row(name, codes ? `not whole: ${codes}. ${list.reason}` : `not known: ${list.reason}`, { wrong: true })];
   });
-  at("faults").replaceChildren(...lines, ...notes(found));
+  return [source(found), ...lines, ...notes(found)];
 }
 
 const NAMES = { rpm: "Engine speed", maf: "Air flow", intake_map: "Intake pressure" };
@@ -80,69 +83,80 @@ const UNITS = { degC: "°C", deg: "°" };
 
 function showLive(found) {
   const given = found.readings.filter((one) => one.state !== "unsupported");
-  at("live").replaceChildren(
+  return [
+    source(found),
     ...given.map((one) =>
       one.state === "ok"
         ? row(readable(one.name), Math.round(one.mean * 10) / 10, { unit: UNITS[one.unit] ?? one.unit, big: true })
         : row(readable(one.name), one.reason, { wrong: true }),
     ),
     ...notes(found),
-  );
+  ];
 }
 
-/** Asks and shows the answer, unless the person has gone on to another car. */
-async function read(question, show) {
+/**
+ * Asks, and puts the answer into its list, unless the person has gone on to another car. What the list
+ * had before never stays beside a reading that failed: "no codes" would then be about another moment.
+ */
+async function read(question, into, show) {
   const mine = visit;
+  let lines;
+  let good = true;
   try {
-    const found = await core.ask(question, link);
-    if (mine !== visit) return false;
-    say();
-    show(found);
-    return true;
+    lines = show(await core.ask(question, link));
   } catch (cause) {
-    if (mine === visit) say(cause.message);
-    return false;
+    lines = [row("Not read", cause.message, { wrong: true })];
+    good = false;
   }
+  if (mine !== visit) return false;
+  at(into).replaceChildren(...lines);
+  return good;
 }
 
-function watch(on) {
-  watching = on;
-  at("read-live").textContent = on ? "Stop" : "Start";
-  at("read-live").setAttribute("aria-pressed", String(on));
+function watch(run) {
+  watching = run;
+  at("read-live").textContent = run ? "Stop" : "Start";
+  at("read-live").setAttribute("aria-pressed", String(run !== null));
 }
 
 async function live() {
-  if (watching) return watch(false);
-  watch(true);
-  const mine = visit;
-  while (watching && mine === visit) {
-    if (!(await read({ ask: "live", samples: 1 }, showLive))) break;
+  if (watching) return watch(null);
+  const mine = {};
+  watch(mine);
+  while (watching === mine && (await read({ ask: "live", samples: 1 }, "live", showLive))) {
     await new Promise((done) => setTimeout(done, PAUSE));
   }
-  if (mine === visit) watch(false);
+  if (watching === mine) watch(null);
 }
 
+const GONE = "The adapter disconnected. Is it still plugged in, and is the phone near it?";
+
 async function open(next) {
+  if (next && !next.open) return say(GONE);
   visit += 1;
   link = next;
+  say();
   for (const id of ["status", "faults", "live"]) at(id).replaceChildren();
-  watch(false);
+  watch(null);
   at("start").hidden = true;
   at("car").hidden = false;
   at("leave").textContent = link ? "Disconnect" : "Leave";
-  if (link) link.onclose = () => leave("The adapter disconnected. Is it still plugged in, and is the phone near it?");
-  await read({ ask: "status" }, showStatus);
+  if (link) link.onclose = () => leave(GONE);
+  await read({ ask: "status" }, "status", showStatus);
 }
 
 function leave(why) {
   const old = link;
   visit += 1;
   link = null;
-  watch(false);
+  watch(null);
   at("start").hidden = false;
   at("car").hidden = true;
   say(why);
-  if (old?.open) old.close();
+  if (!old) return;
+  // Going away on purpose is nothing to tell about.
+  old.onclose = () => {};
+  old.close();
 }
 
 /** Keeps a button from being pressed twice while it works. */
@@ -166,7 +180,10 @@ once(at("connect"), async () => {
   }
 });
 once(at("simulate"), () => open(null));
-once(at("read-faults"), () => read({ ask: "faults" }, showFaults));
+once(at("read-faults"), () => {
+  at("faults").replaceChildren(row("Reading", "a few seconds"));
+  return read({ ask: "faults" }, "faults", showFaults);
+});
 at("read-live").addEventListener("click", live);
 at("leave").addEventListener("click", () => leave());
 
@@ -179,7 +196,9 @@ function cannot(why, buttons) {
 if (!canRun()) {
   cannot("This browser is too old for Argamak. It needs Chrome 137 or Safari 27.", ["connect", "simulate"]);
 } else {
-  if (!hasBluetooth()) {
+  if (!isSecureContext) {
+    cannot("Browsers give Bluetooth only to pages that come over https. Only the simulator works here.", ["connect"]);
+  } else if (!hasBluetooth()) {
     cannot("This browser gives pages no Bluetooth, so only the simulator works here. Use Chrome on Android.", ["connect"]);
   }
   try {

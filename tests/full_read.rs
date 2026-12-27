@@ -202,28 +202,31 @@ fn a_request_that_breaks_the_connection_costs_only_its_own_answer() {
 }
 
 #[test]
-fn a_connection_that_breaks_again_and_again_is_given_up() {
+fn a_connection_that_breaks_again_and_again_costs_only_its_own_part() {
     let broken = ["0104", "0105", "0106", "0107"].map(|request| (request, "STOPPED"));
-    let (full, sent) = read_with(&psa(), &["abs"], &broken);
-    let last = one(&full, "live", "7E8", "07");
-    assert!(
-        last["reason"].as_str().unwrap().contains("not tried"),
-        "{last}"
-    );
-    assert!(
-        full["vehicle"]["reason"]
+    let (full, _) = read_with(&psa(), &["abs"], &broken);
+    let reason = |id: &str| {
+        one(&full, "live", "7E8", id)["reason"]
             .as_str()
             .unwrap()
-            .contains("STOPPED")
-    );
-    assert!(!sent.iter().any(|line| line.contains(" 09")), "{sent:?}");
-    // The module is asked on a connection of its own.
+            .to_owned()
+    };
+    assert!(reason("06").contains("STOPPED") && reason("07").contains("not tried"));
+    // The vehicle number has a reading of its own.
+    for part in ["freeze_frame", "vehicle", "test_results"] {
+        assert_eq!(full[part]["state"], "whole", "{part}");
+    }
     assert_eq!(full["modules"][0]["faults"]["state"], "whole");
     assert_eq!(full["finished"], true);
+
+    // Bad ones here and there are no reason to stop: something came in between.
+    let odd = ["0104", "0106", "010B", "010D", "010F"].map(|request| (request, "STOPPED"));
+    let (full, _) = read_with(&psa(), &[], &odd);
+    assert!(one(&full, "live", "7E8", "42")["raw"].is_string());
 }
 
 #[test]
-fn a_silent_car_is_asked_once_and_never_for_its_number() {
+fn a_silent_car_is_asked_twice_and_never_for_its_number() {
     let (full, sent) = read_with(&psa(), &[], &[("0100", "NO DATA")]);
     for part in [
         "faults",
@@ -240,7 +243,76 @@ fn a_silent_car_is_asked_once_and_never_for_its_number() {
         );
     }
     let requests = sent.iter().filter(|line| !line.contains(" AT"));
-    assert_eq!(requests.collect::<Vec<_>>(), ["1 0100"]);
+    assert_eq!(requests.collect::<Vec<_>>(), ["1 0100", "1 0100"]);
+}
+
+/// One lost frame must not cost a whole part.
+#[test]
+fn a_list_that_came_damaged_is_asked_for_once_more() {
+    for (request, reply) in [
+        ("0100", "7E8 06 41 00"),
+        ("0900", "7E8 06 49 00 54"),
+        ("0600", "BUFFER FULL"),
+        ("0120", "STOPPED"),
+        ("020000", "7E8 03 7F 02 78 00 00 00 00"),
+    ] {
+        let mut first = Some(());
+        let mut open = || {
+            let mut link = car(&[]);
+            if first.take().is_some() {
+                link.answer_first(request, reply);
+            }
+            Ok(link as Box<dyn Transport>)
+        };
+        let full = read::full_read(&psa(), &[], &mut open, &mut |_| Ok(())).unwrap();
+        let full = serde_json::to_value(&full).unwrap();
+        for part in [
+            "adapter",
+            "faults",
+            "live",
+            "freeze_frame",
+            "vehicle",
+            "test_results",
+        ] {
+            assert_eq!(
+                full[part]["state"], "whole",
+                "{request} {part}: {}",
+                full[part]["reason"]
+            );
+        }
+    }
+    // A clear refusal is an answer, and is not asked for again.
+    let (_, sent) = read_with(&psa(), &[], &[("0600", "7E8 03 7F 06 11 00 00 00 00")]);
+    assert_eq!(
+        sent.iter().filter(|line| line.ends_with(" 0600")).count(),
+        1
+    );
+}
+
+#[test]
+fn zeros_of_a_frame_that_was_not_kept_are_no_values() {
+    // This car counts its padding, so its empty code has more than two bytes.
+    let padded = [("020200", "7E8 07 42 02 00 00 00 AA AA")];
+    let (full, _) = read_with(&psa(), &[], &padded);
+    assert_eq!(full["freeze_frame"]["data"].as_array().unwrap().len(), 1);
+    // And when nobody knows whether one was kept, only the bytes are given.
+    let (full, _) = read_with(
+        &psa(),
+        &[],
+        &[
+            ("020200", "NO DATA"),
+            ("020C00", "7E8 05 42 0C 00 00 00 00 00"),
+        ],
+    );
+    let speed = one(&full, "freeze_frame", "7E8", "0C");
+    assert!(
+        speed["raw"] == "00 00" && speed["meaning"].is_null(),
+        "{speed}"
+    );
+    assert!(
+        speed["reason"].as_str().unwrap().contains("whether"),
+        "{speed}"
+    );
 }
 
 #[test]
@@ -474,6 +546,51 @@ fn a_recording_of_it_hides_what_the_file_holds() {
         "{text}"
     );
     assert!(text.contains("49 00 54 40"), "{text}");
+}
+
+#[test]
+fn a_try_that_opened_nothing_leaves_no_file_in_the_way() {
+    let desk = Desk::new("full-again");
+    fs::write(desk.0.join("talk.txt"), "mine").unwrap();
+    let taken = desk.run(&["--record", "talk.txt", "full-read", "--out", "full.json"]);
+    assert_eq!(taken.status.code(), Some(1));
+    let port = [
+        "--port",
+        "/dev/argamak-no-such-port",
+        "full-read",
+        "--out",
+        "full.json",
+    ];
+    assert_eq!(desk.run(&port).status.code(), Some(1));
+    // The same name can be used for the next try, as docs/FIRST_READ.md says.
+    let again = desk.run(&["--record", "other.txt", "full-read", "--out", "full.json"]);
+    assert_eq!(
+        again.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert_eq!(
+        fs::read_dir(&desk.0).unwrap().count(),
+        3,
+        "nothing else is left behind"
+    );
+}
+
+#[test]
+fn an_unknown_unit_is_said_on_the_screen_without_its_bytes() {
+    let unknown = (
+        "22F080",
+        "652 10 09 62 F0 80 12 34 56\r652 21 78 90 AB 00 00 00 00",
+    );
+    let mut open = || Ok(vehicle(&[unknown]) as Box<dyn Transport>);
+    let full = read::full_read(&psa(), &["bsi".into()], &mut open, &mut |_| Ok(())).unwrap();
+    let shown = serde_json::to_string(&full.summary(std::path::Path::new("x"))).unwrap();
+    assert!(
+        shown.contains("not identified") && !shown.contains("12 34 56"),
+        "{shown}"
+    );
+    assert!(serde_json::to_string(&full).unwrap().contains("12 34 56"));
 }
 
 #[test]

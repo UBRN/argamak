@@ -100,7 +100,8 @@ pub struct TestResult {
     pub value: i32,
     pub min: i32,
     pub max: i32,
-    pub passed: bool,
+    /// `null` when the test has not run: then all three are zero.
+    pub passed: Option<bool>,
 }
 
 /// The data of one reply to service 06, from the monitor on: records of nine bytes, each with the
@@ -141,7 +142,7 @@ pub fn test_results(monitor: u8, data: &[u8]) -> Result<Vec<TestResult>, ElmErro
             value,
             min,
             max,
-            passed: (min..=max).contains(&value),
+            passed: ((value, min, max) != (0, 0, 0)).then(|| (min..=max).contains(&value)),
         })
     };
     records.iter().map(one).collect()
@@ -250,9 +251,12 @@ mod tests {
             0x01, 0x82, 0x8A, 0xFF, 0xF6, 0xFF, 0xF8, 0x00, 0x08, // -10 of -8 to 8
         ];
         let found = test_results(0x01, &data).unwrap();
-        assert!(found[0].passed && found[0].value == 2992 && found[0].max == 4000);
-        assert!(!found[1].passed && found[1].value == -10 && found[1].min == -8);
+        assert!(found[0].passed == Some(true) && found[0].value == 2992 && found[0].max == 4000);
+        assert!(found[1].passed == Some(false) && found[1].value == -10 && found[1].min == -8);
         assert_eq!(found[1].test, "82");
+        // All zeros is what a test gives that has not run yet.
+        let idle = test_results(0x01, &[0x01, 0x81, 0x0A, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(idle[0].passed, None);
         assert_eq!(test_results(0x01, &data[..17]), Err(ElmError::Truncated));
         assert_eq!(test_results(0x01, &[]), Err(ElmError::Truncated));
         assert_eq!(test_results(0x02, &data), Err(ElmError::Garbled));

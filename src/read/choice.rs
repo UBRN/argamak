@@ -139,6 +139,9 @@ fn not_defined(module: &Module) -> String {
     )
 }
 
+/// Stands before the bytes of a unit that nobody knows, for whoever has to leave them out.
+pub(super) const BYTES: &str = "; its bytes: ";
+
 /// What the module says it is, or why that is not known. The second part is
 /// for the person: it holds the raw bytes.
 pub(super) fn identify_variant<'a>(module: &'a Module, raw: &Raw) -> Result<&'a Variant, String> {
@@ -149,7 +152,7 @@ pub(super) fn identify_variant<'a>(module: &'a Module, raw: &Raw) -> Result<&'a 
                 true => "hidden".to_owned(),
                 false => hex(data),
             };
-            format!("F080 matches no known kind; its bytes: {shown}")
+            format!("F080 matches no known kind{BYTES}{shown}")
         }),
     }
 }

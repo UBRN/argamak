@@ -79,16 +79,29 @@ export async function load(compiled) {
     return found;
   }
 
-  let last = Promise.resolve();
+  /** The last question of each link. */
+  const last = new WeakMap();
   return {
     /**
-     * Asks the core. Without a link the simulated car answers. One question at a time: the next one
-     * waits until this one is answered.
+     * Asks the core. Without a link the simulated car answers. A link takes one question at a time: the
+     * next one waits until this one is answered.
      */
     ask(question, link) {
-      const whole = link ? { ...question, adapter: link.name } : question;
-      const found = last.then(() => run(whole, link));
-      last = found.catch(() => {});
+      if (!link) return run(question);
+      const asked = async () => {
+        try {
+          return await run({ ...question, adapter: link.name }, link);
+        } catch (cause) {
+          // A core that broke did not say in what state it left the adapter.
+          if (!(cause instanceof CoreError)) uncertain.add(link);
+          throw cause;
+        }
+      };
+      const found = (last.get(link) ?? Promise.resolve()).then(asked);
+      last.set(
+        link,
+        found.catch(() => {}),
+      );
       return found;
     },
   };

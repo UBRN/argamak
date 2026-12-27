@@ -41,7 +41,7 @@ pub use private::{new_private_file, write_again};
 #[cfg(not(target_family = "wasm"))]
 mod private {
     use std::fs::{File, OpenOptions};
-    use std::io::{self, Seek, Write};
+    use std::io::{self, Write};
     use std::os::unix::fs::OpenOptionsExt;
     use std::path::Path;
 
@@ -62,11 +62,20 @@ mod private {
         })
     }
 
-    /// Puts this text into an open file in the place of what is there.
-    pub fn write_again(file: &mut File, text: &str) -> io::Result<()> {
-        file.rewind()?;
-        file.write_all(text.as_bytes())?;
-        file.set_len(text.len() as u64)?;
-        file.sync_data()
+    /// Puts this text in the place of what a file of ours holds. The file is whole at every moment: a full
+    /// disk leaves it as it was.
+    pub fn write_again(path: &Path, text: &str) -> Result<(), String> {
+        let mut name = path.file_name().unwrap_or_default().to_owned();
+        name.push(".part");
+        let beside = path.with_file_name(name);
+        let mut file = new_private_file(&beside, "next version of the file")?;
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_data())
+            .and_then(|()| std::fs::rename(&beside, path));
+        written.map_err(|e| match std::fs::remove_file(&beside) {
+            Ok(()) => e.to_string(),
+            Err(left) => format!("{e}; {} is left over: {left}", beside.display()),
+        })
     }
 }

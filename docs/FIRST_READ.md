@@ -18,7 +18,8 @@ Read [SAFETY.md](SAFETY.md) first: a few cars must not be connected at all.
 
         mkdir -p ~/first-read
 
-Every command ends by itself, after half a minute at most for one question. Wait for it: Ctrl-C loses the last answer.
+Every command ends by itself, after half a minute at most for one question. Wait for it: Ctrl-C loses the last answer,
+and in the full reading the part that is being read.
 
 ## At the car: the standard reading
 
@@ -71,8 +72,8 @@ stays off.
 
         ./target/release/argamak --ble IOS-Vlink --record ~/first-read/5-full.txt full-read --out ~/first-read/5-full.json
 
-   **Good:** `whole` for the adapter, the fault codes, the warning light, the live values and the vehicle number.
-   `freeze frame: not read` is normal in a car without a stored fault, and so are single values with a reason.
+   **Good:** the adapter is `whole`, and the other parts are `whole` or `incomplete`. A part that is `not read` says
+   why; for the freeze frame that is normal in a car without a stored fault. None of this is a reason to stop.
 10. One module, the body computer of an Opel Corsa F. For another car leave this and the next step out:
 
         ./target/release/argamak --ble IOS-Vlink --profile psa-aee2010 --record ~/first-read/6-bsi.txt full-read --out ~/first-read/6-bsi.json --module bsi
@@ -97,7 +98,7 @@ stop for today. Write down which step it was.
 | What you see | What to do |
 |---|---|
 | no `ble:` line | Ignition on? Phone app closed? Unplug the adapter, wait ten seconds, plug it in, scan again |
-| the file is there already | Nothing was sent. Give `--record` another file name |
+| the file is there already | Nothing was sent. Give the file that is named another name |
 | Bluetooth is not allowed | Allow the terminal in the system settings, then open a new terminal |
 | does not offer a known OBD adapter service | Stop. Keep the whole line, it says what is missing |
 | the car did not answer | Ignition on, dashboard lit? Try step 4 once more with another file name, then stop. Do not try other car profiles |

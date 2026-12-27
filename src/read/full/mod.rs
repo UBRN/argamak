@@ -10,9 +10,10 @@ pub use file::{FullRead, FullSummary};
 
 use super::identify::read_identifiers;
 use super::report::Open;
-use super::{faults, module_faults, plan_faults, plan_zones, read_zones, status};
+use super::{Status, faults, module_faults, plan_faults, plan_zones, read_zones, status};
 use crate::car::Config;
 use crate::common::{ZoneId, now, utc};
+use crate::knowledge::CanId;
 use crate::knowledge::definitions::is_identification;
 use crate::link::Reused;
 use file::{FORMAT, ModuleRead, Part};
@@ -50,13 +51,22 @@ pub fn full_read(
     keep(&full)?;
     // One connection is used to the end, unless a step leaves it uncertain.
     let link = Reused::default();
-    let state = status(config, link.next(&mut *open)?);
+    let mut state = status(config, link.next(&mut *open)?);
+    let no_unit = |state: &Result<Status, String>| {
+        state
+            .as_ref()
+            .map_or(true, |state| state.control_units.is_empty())
+    };
+    // Everything hangs on this answer, so one that got lost is asked for once more.
+    if no_unit(&state)
+        && let Ok(link) = link.next(&mut *open)
+    {
+        state = status(config, link);
+    }
     if let Ok(state) = &state {
         full.source = state.source;
     }
-    let answers = state
-        .as_ref()
-        .is_ok_and(|state| !state.control_units.is_empty());
+    let answers = !no_unit(&state);
     let silent = match &state {
         Ok(state) => state.car_reason.clone(),
         Err(reason) => Some(reason.clone()),
@@ -68,7 +78,9 @@ pub fn full_read(
     keep(&full)?;
     let mut next = || link.next(&mut *open);
     if answers {
-        full.faults = Part::new(next().and_then(|link| faults(config, link)), |found| {
+        let mut read = || next().and_then(|link| faults(config, link));
+        let found = read().or_else(|_| read());
+        full.faults = Part::new(found, |found| {
             let lists = [
                 ("stored", &found.stored),
                 ("pending", &found.pending),
@@ -158,15 +170,30 @@ fn standard(
         Ok(listed) => {
             let codes = talk.collect(Service::FreezeFrame, &listed, |_, id| id == FRAME_CODE);
             // Without a code there is no frame, and what comes then are zeros and not values.
-            let empty = |one: &&Answer| matches!(one.data.as_deref(), Ok([0, 0]));
-            let empty: Vec<_> = codes.iter().filter(empty).map(|one| one.unit).collect();
+            let units = |kept: bool| -> Vec<CanId> {
+                let is = |one: &&Answer| {
+                    one.data
+                        .as_ref()
+                        .is_ok_and(|data| (data != &[0, 0]) == kept)
+                };
+                codes.iter().filter(is).map(|one| one.unit).collect()
+            };
+            let (kept, empty) = (units(true), units(false));
             let values = talk.collect(Service::FreezeFrame, &listed, |unit, id| {
                 id != FRAME_CODE && !empty.contains(&unit)
+            });
+            let values = values.iter().map(|one| {
+                meaning::reply(one, |data| match kept.contains(&one.unit) {
+                    true => ranges.value(one.unit, one.id, data),
+                    false => Err(
+                        "it is not known whether a frame was kept, so this may be no value".into(),
+                    ),
+                })
             });
             let codes = codes
                 .iter()
                 .map(|one| meaning::reply(one, meaning::frame_code));
-            part(&listed, codes.chain(valued(&ranges, &values)).collect())
+            part(&listed, codes.chain(values).collect())
         }
     };
     keep(full)?;

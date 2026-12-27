@@ -34,6 +34,10 @@ export class FakeAdapter extends EventTarget {
     this.answers = { ...ANSWERS, ...how.answers };
     this.delay = how.delay ?? 0;
     this.closeAt = how.closeAt;
+    /** How long the radio needs to let go. Until then a new connection is the old one, as on Android. */
+    this.letGo = how.letGo ?? 0;
+    /** What never comes to an end: "write" or "connect". */
+    this.hangs = how.hangs;
     this.sent = [];
     this.writes = [];
     this.asked = null;
@@ -42,6 +46,11 @@ export class FakeAdapter extends EventTarget {
     this.gatt = {
       connected: false,
       async connect() {
+        if (device.hangs === "connect") return new Promise(() => {});
+        if (device.closing) {
+          device.gatt.connected = true;
+          return device.gatt;
+        }
         device.gatt.connected = true;
         device.sent.push("(connected)");
         return device.gatt;
@@ -50,11 +59,22 @@ export class FakeAdapter extends EventTarget {
         if (!device.gatt.connected) return;
         device.gatt.connected = false;
         device.dispatchEvent(new Event("gattserverdisconnected"));
+        if (!device.letGo) return;
+        device.closing = true;
+        setTimeout(() => {
+          device.closing = false;
+          device.gatt.connected = false;
+          device.dispatchEvent(new Event("gattserverdisconnected"));
+        }, device.letGo);
       },
       async getPrimaryServices() {
+        if (device.closing) await new Promise((done) => setTimeout(done, device.letGo));
+        if (!device.gatt.connected) throw new DOMException("GATT server is disconnected", "NetworkError");
         return [device.#primary()];
       },
       async getPrimaryService(wanted) {
+        if (device.closing) await new Promise((done) => setTimeout(done, device.letGo));
+        if (!device.gatt.connected) throw new DOMException("GATT server is disconnected", "NetworkError");
         if (wanted !== uuid(device.service)) throw new DOMException("no such service", "NotFoundError");
         return device.#primary();
       },
@@ -99,6 +119,7 @@ export class FakeAdapter extends EventTarget {
   }
 
   async #write(bytes) {
+    if (this.hangs === "write") return new Promise(() => {});
     if (!this.gatt.connected) throw new DOMException("GATT server is disconnected", "NetworkError");
     this.writes.push(bytes.byteLength);
     this.line += new TextDecoder().decode(bytes);

@@ -82,17 +82,18 @@ The MCP server takes its target from its start arguments. A client cannot switch
 - **Definitions are strict.** A key the decoder does not know makes that field undecoded with a reason. Scale, offset and
   sign are applied or the field is refused.
 - **A full reading** takes what the standard services list (01, 02, 06, 09), the fault codes, and the identification, serial
-  number, codes and settings of the modules a person names. A unit is asked only for what it says it has. Service 09 is
-  sent only after the car has answered on CAN. A part that cannot be read keeps its reason and the rest goes on; a
-  request that left the connection uncertain is not repeated, and at most three connections are made for the standard
-  part. The file is made before anything is opened, is never written over another one, and is brought up to date after
+  number, codes and settings of the modules a person names. Only what a unit says it has is asked for, and as in
+  all of standard OBD every unit hears the question. Service 09 is sent only after the car has answered on CAN. A part
+  that cannot be read keeps its reason and the rest goes on. A list, or an answer that came damaged, is asked for once
+  more; a value that left the connection uncertain is not. After three connections in a row that break, the rest of that
+  part is left. The file is made before anything is opened, is never written over another one, and is brought up to date after
   every step, so a reading that is broken off keeps what it had. Bytes stay beside their meaning. There is no command
   that reads all modules.
 - **Bluetooth LE transport.** Explicit `--ble <name>`. Argamak writes only to a device whose name and services match a
   known OBD adapter profile. Scanning alone never connects.
 - **The web page** holds the core as WebAssembly and reads on the phone itself ([WEB.md](WEB.md)). It has questions for
-  status, fault codes and live values, and none that shows identity data or changes anything; what changes settings is not
-  even built into it. What it reads is sent nowhere.
+  status, fault codes and live values, and none that shows identity data or changes anything; what plans and applies changes
+  is not built into it. What it reads is sent nowhere.
 - **Volvo SPA modules** over 29-bit CAN: identification only, from a fixed list of data identifiers in the profile. Free
   reading of arbitrary identifiers is not offered there: a read has upset a driver-assistance module on a related car.
 

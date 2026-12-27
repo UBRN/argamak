@@ -1,6 +1,7 @@
 //! What a full reading is written as, and what of it may be shown. Everything in it stays beside the
 //! reason for what is missing.
 
+use super::super::choice::BYTES;
 use super::super::{Faults, Identified, ModuleFaults, Status, Zones};
 use super::meaning::Reply;
 use crate::common::Source;
@@ -62,7 +63,11 @@ impl<T> Part<T> {
         Went {
             what: what.to_owned(),
             state: self.state,
-            reason: self.reason.clone(),
+            // The bytes of a unit that nobody knows are for the file only.
+            reason: self.reason.as_ref().map(|reason| {
+                let shown = reason.split_once(BYTES).map(|(shown, _)| shown);
+                shown.unwrap_or(reason).to_owned()
+            }),
         }
     }
 }
