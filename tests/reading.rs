@@ -77,6 +77,109 @@ fn a_value_the_engine_offers_but_does_not_give_is_said_to_be_from_another_unit()
     );
 }
 
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// The list of the engine unit was cut, refused or put off. That of the gearbox is whole.
+#[test]
+fn a_value_is_not_called_unsupported_while_a_list_is_missing() {
+    for engine in [
+        "7E8 06 41 00 BE 3E",
+        "7E8 03 7F 01 22 00 00 00 00",
+        "7E8 03 7F 01 21 00 00 00 00",
+    ] {
+        let first = format!("{engine}\r7E9 06 41 00 80 00 00 00 00");
+        let live = read::live(&psa(), car(&[("0100", &first)]), &names(&["rpm"]), 1).unwrap();
+        let rpm = &live.readings[0];
+        assert_eq!(rpm.state, "error", "{engine}");
+        let reason = rpm.reason.as_deref().unwrap();
+        assert!(
+            reason.contains("cannot tell") && reason.contains("7E8"),
+            "{reason}"
+        );
+        assert!(live.notes.iter().any(|n| n.contains("7E8")), "{engine}");
+    }
+    // An engine unit that is silent may offer it just as well.
+    let coolant = names(&["coolant_temp"]);
+    let live = read::live(&psa(), car(&GEARBOX_ONLY), &coolant, 1).unwrap();
+    assert_eq!(live.readings[0].state, "error");
+}
+
+#[test]
+fn a_silent_gearbox_does_not_take_away_what_the_engine_unit_offers() {
+    // 7E9 says that it has more to list, and then does not list it.
+    let both = "7E8 06 41 00 9E 3E 80 01 00\r7E9 06 41 00 80 00 00 01 00";
+    let voltage = names(&["control_module_voltage"]);
+    let live = read::live(&psa(), car(&[("0100", both)]), &voltage, 1).unwrap();
+    assert_eq!(live.readings[0].control_unit.as_deref(), Some("7E8"));
+    assert_eq!(live.readings[0].count, 1);
+}
+
+#[test]
+fn a_value_that_was_never_asked_for_is_not_blamed_on_the_engine_unit() {
+    let stop = Some(stop_after(0));
+    let live = read::live_until(&psa(), car(&[]), &names(&["rpm"]), 1, stop).unwrap();
+    assert!(
+        !live.notes.iter().any(|n| n.contains("gave no value")),
+        "{:?}",
+        live.notes
+    );
+}
+
+#[test]
+fn the_first_cause_of_a_lost_connection_ends_the_sampling_and_is_named() {
+    let mut car = car(&[("010C", "STOPPED")]);
+    car.answer_first("010C", "7E8 04 41 0C 1A F8 00 00 00");
+    let log = car.log();
+    let live = read::live(&psa(), car, &names(&["rpm", "coolant_temp"]), 3).unwrap();
+    assert_eq!(times(&log, "010C") + times(&log, "0105"), 3);
+    let ended = live.notes.iter().find(|n| n.contains("ended early"));
+    assert!(ended.is_some_and(|n| n.contains("STOPPED")), "{ended:?}");
+    for reading in &live.readings {
+        let reason = reading.reason.as_deref().unwrap();
+        assert!(reason.contains("STOPPED"), "{reason}");
+    }
+}
+
+// ---- what status says -----------------------------------------------------------
+
+#[test]
+fn a_unit_that_answered_once_and_then_not_is_not_forgotten() {
+    // Neither unit fills its frames, so the question is asked again to be sure.
+    let mut car = car(&[("0100", "7E9 06 41 00 80 00 00 01")]);
+    car.answer_first("0100", "7E8 06 41 00 BE 3E B8 11\r7E9 06 41 00 80 00 00 01");
+    let status = read::status(&psa(), car).unwrap();
+    assert_eq!(status.control_units, ["7E8", "7E9"]);
+    assert!(!status.car_answers);
+    assert!(status.car_reason.unwrap().contains("7E8"));
+}
+
+#[test]
+fn an_adapter_that_cannot_measure_the_voltage_can_still_ask_the_car() {
+    let status = read::status(&psa(), car(&[("ATRV", "?")])).unwrap();
+    assert!(status.voltage.is_none() && status.car_answers);
+}
+
+#[test]
+fn the_car_is_blamed_only_for_its_silence() {
+    let reason = |misbehave: &[(&str, &str)]| {
+        let status = read::status(&psa(), vehicle(misbehave)).unwrap();
+        status.car_reason.unwrap()
+    };
+    let unreadable = reason(&[("0100", "7E8 06 41 00 BE 3E B8 1")]);
+    assert!(unreadable.contains("unreadable"), "{unreadable}");
+    let not_asked = reason(&[("ATRV", "STOPPED")]);
+    assert!(
+        not_asked.contains("not asked") && not_asked.contains("STOPPED"),
+        "{not_asked}"
+    );
+    for reason in [unreadable, not_asked] {
+        assert!(!reason.contains("ignition"), "{reason}");
+        assert!(!reason.contains("did not answer"), "{reason}");
+    }
+}
+
 // ---- a car that stops answering ----------------------------------------------
 
 #[test]
@@ -102,7 +205,7 @@ fn one_silent_value_does_not_stop_the_others() {
 
 // ---- sessions ----------------------------------------------------------------
 
-const LEFT_SESSION: &str = "652 03 7F 22 7F";
+const LEFT_SESSION: &str = "652 03 7F 22 7F 00 00 00 00";
 
 #[test]
 fn a_module_that_fell_back_to_the_default_session_is_reopened() {
@@ -135,7 +238,7 @@ fn a_module_that_keeps_falling_back_is_not_reopened_forever() {
 fn a_refusal_after_silence_is_asked_again_before_it_is_believed() {
     // B004 never answers; its late "not available" lands in the next window.
     let mut late = Box::new(Simulator::new());
-    late.answer_first("22F18C", "652 03 7F 22 31");
+    late.answer_first("22F18C", "652 03 7F 22 31 00 00 00 00");
     let log = late.log();
     let zones = read_all(&psa(), late, "bsi").unwrap();
     assert!(zone(&zones, "F18C").ok, "{:?}", zone(&zones, "F18C").reason);
@@ -271,7 +374,7 @@ fn a_change_decoded_under_an_unverified_profile_says_so() {
             .file
     };
     let first = save("a", &[]);
-    let second = save("b", &[("22A001", "664 04 62 A0 01 02")]);
+    let second = save("b", &[("22A001", "664 04 62 A0 01 02 00 00 00")]);
     let diff = read::diff(&first, &second, Some(&fixtures())).unwrap();
     assert!(
         diff.notes.iter().any(|n| n.contains("unverified")),

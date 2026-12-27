@@ -34,8 +34,9 @@ pub enum ElmError {
     Mismatch,
     #[error("the adapter did not finish its reply in time")]
     Timeout,
-    #[error("not sent: the state of the connection is uncertain")]
-    Dead,
+    /// Holds what went wrong first.
+    #[error("not sent, because the connection was uncertain after this: {0}")]
+    Dead(String),
     #[error("lost the connection to the adapter: {0}")]
     Connection(String),
     #[error("the adapter does not support the command it was given ({0})")]
@@ -45,6 +46,11 @@ pub enum ElmError {
          the cause"
     )]
     NotElm327,
+    #[error(
+        "the adapter calls itself an ELM327 but gives no version that argamak knows, so it is not \
+         trusted; the car is not the cause"
+    )]
+    UnknownVersion,
     #[error(
         "no readable answer to the reset; a USB adapter may use another serial speed than the \
          usual 38400, such as 115200"
@@ -69,10 +75,11 @@ impl ElmError {
                 | ElmError::Empty
                 | ElmError::Pending
                 | ElmError::Timeout
-                | ElmError::Dead
+                | ElmError::Dead(_)
                 | ElmError::Connection(_)
                 | ElmError::Unsupported(_)
                 | ElmError::NotElm327
+                | ElmError::UnknownVersion
                 | ElmError::NoAdapter
         )
     }

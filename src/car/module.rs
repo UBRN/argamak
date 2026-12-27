@@ -151,7 +151,7 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             Err(e) => {
                 // A plain refusal is certain; anything else is not.
                 if !matches!(e, ElmError::Negative(_)) {
-                    self.elm.abandon();
+                    self.elm.abandon(&e);
                 }
                 Err(format!("the extended session could not be kept: {e}"))
             }
@@ -247,7 +247,7 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
                 let unknown = format!("it is not known whether the session opened: {e}");
                 self.notes.push(unknown.clone());
                 self.stopped = Some(unknown);
-                self.elm.abandon();
+                self.elm.abandon(&e);
                 false
             }
         }

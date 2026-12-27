@@ -128,9 +128,9 @@ fn echo_or_missing_headers_mean_the_adapter_restarted() {
 #[test]
 fn a_mismatched_or_empty_reply_ends_the_connection() {
     for reply in [
-        "652 04 62 A0 01 00",
-        "653 04 62 A0 02 00",
-        "652 03 62 A0 02",
+        "652 04 62 A0 01 00 00 00 00",
+        "653 04 62 A0 02 00 00 00 00",
+        "652 03 62 A0 02 00 00 00 00",
         "",
     ] {
         let (car, log) = self::car(&[("22A002", reply)]);
@@ -142,7 +142,10 @@ fn a_mismatched_or_empty_reply_ends_the_connection() {
     let (mut elm, _) = Elm::start(car).unwrap();
     let rpm = Request::current_data(0x0C);
     assert_eq!(elm.request(&rpm), Err(ElmError::Empty));
-    assert_eq!(elm.request(&rpm), Err(ElmError::Dead));
+    assert_eq!(
+        elm.request(&rpm),
+        Err(ElmError::Dead(ElmError::Empty.to_string()))
+    );
     assert_eq!(sent_after(&log, "010C"), [""; 0]);
 }
 
@@ -159,7 +162,7 @@ fn a_clone_that_does_not_call_itself_elm327_is_named_as_the_cause() {
 
 // ---- a busy unit ------------------------------------------------------------------------
 
-const BUSY: &str = "652 03 7F 22 21";
+const BUSY: &str = "652 03 7F 22 21 00 00 00 00";
 
 #[test]
 fn a_busy_unit_is_asked_again() {
@@ -180,13 +183,13 @@ fn a_unit_that_stays_busy_is_asked_four_times_at_most() {
 
 #[test]
 fn busy_followed_by_the_answer_is_an_answer() {
-    let reply = format!("{BUSY}\r652 04 62 A0 01 01");
+    let reply = format!("{BUSY}\r652 04 62 A0 01 01 00 00 00");
     let (car, log) = self::car(&[("22A001", &reply)]);
     let zones = zone(car, Some("A001")).unwrap();
     assert_eq!(zones.zones[0].raw.as_deref(), Some("01"));
     assert_eq!(times(&log, "22A001"), 1);
 
-    let reply = format!("{BUSY}\r652 03 7F 22 31");
+    let reply = format!("{BUSY}\r652 03 7F 22 31 00 00 00 00");
     let (car, _) = self::car(&[("22A001", &reply)]);
     let (mut elm, _) = Elm::start(car).unwrap();
     let answers = elm.request(&Request::read_identifier(0xA001)).unwrap();
@@ -217,7 +220,7 @@ fn an_answer_already_given_survives_the_retry_for_a_busy_unit() {
 
 #[test]
 fn a_silent_part_behind_a_module_has_words() {
-    let (car, _) = self::car(&[("22A001", "652 03 7F 22 25")]);
+    let (car, _) = self::car(&[("22A001", "652 03 7F 22 25 00 00 00 00")]);
     let zones = zone(car, Some("A001")).unwrap();
     let reason = zones.zones[0].reason.as_deref().unwrap();
     assert!(reason.contains("behind the module"), "{reason}");
@@ -269,4 +272,28 @@ fn a_frame_that_was_short_once_does_not_make_shorter_ones_good() {
     let faults = read::faults(&psa(), Box::new(car)).unwrap();
     assert!(!faults.stored.ok && faults.stored.codes.is_none());
     assert!(faults.pending.ok);
+}
+
+#[test]
+fn a_unit_that_does_not_fill_its_frames_is_known_after_a_busy_answer_or_a_late_start() {
+    // The gearbox is busy at first and then answers.
+    let (mut late, _) = car(&UNFILLED);
+    late.answer_first("0100", "7E8 06 41 00 BE 3E B8 11\r7E9 03 7F 01 21");
+    let faults = read::faults(&psa(), late).unwrap();
+    assert!(faults.stored.ok, "{:?}", faults.stored.reason);
+    assert!(faults.pending.ok && faults.permanent.ok);
+
+    // It does not answer the first question at all.
+    let mut silent = UNFILLED;
+    silent[0].1 = "7E8 06 41 00 BE 3E B8 11";
+    let faults = read::faults(&psa(), car(&silent).0).unwrap();
+    assert!(faults.stored.ok, "{:?}", faults.stored.reason);
+}
+
+#[test]
+fn a_frame_that_lost_a_byte_is_noticed_in_a_unit_that_fills_its_frames() {
+    // The unit sent 11 22 33 and filled the frame; the 22 was lost on the way.
+    let (car, _) = car(&[("22A003", "652 06 62 A0 03 11 33 00")]);
+    let zones = zone(car, Some("A003")).unwrap();
+    assert!(!zones.zones[0].ok, "{:?}", zones.zones[0].raw);
 }

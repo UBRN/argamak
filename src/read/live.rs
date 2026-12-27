@@ -76,6 +76,8 @@ struct Sampling {
     ranges: BTreeMap<CanId, Result<u8, String>>,
     values: BTreeMap<CanId, Vec<f64>>,
     errors: BTreeMap<CanId, String>,
+    /// Whether the car was asked for it at all.
+    asked: bool,
     reason: Option<String>,
     /// Why sampling ended before the last reading.
     ended: Option<String>,
@@ -91,22 +93,20 @@ impl Sampling {
             ranges: BTreeMap::new(),
             values: BTreeMap::new(),
             errors: BTreeMap::new(),
+            asked: false,
             reason: None,
             ended: None,
         };
-        match obd.supporting(sensor.pid) {
-            Ok(units) if units.is_empty() => {
-                sampling.state = "unsupported";
-                sampling.reason = Some("the car does not offer this value".into());
-            }
-            Ok(units) => {
-                sampling.units = units;
-                sampling.read_ranges(obd);
-            }
-            Err(reason) => {
-                sampling.state = "error";
-                sampling.reason = Some(reason);
-            }
+        let offered = obd.offered(sensor.pid);
+        if let Some(doubt) = offered.doubt() {
+            sampling.state = "error";
+            sampling.reason = Some(doubt);
+        } else if offered.units.is_empty() {
+            sampling.state = "unsupported";
+            sampling.reason = Some("the car does not offer this value".into());
+        } else {
+            sampling.units = offered.units;
+            sampling.read_ranges(obd);
         }
         sampling
     }
@@ -115,19 +115,15 @@ impl Sampling {
         let Some((pid, length, byte)) = self.sensor.range_parameter() else {
             return;
         };
-        let units = match obd.supporting(pid) {
-            Ok(units) => units,
-            Err(reason) => {
-                self.state = "error";
-                self.reason = Some(format!("its scaling is unknown: {reason}"));
-                return;
-            }
-        };
-        if units.is_empty() {
+        let offered = obd.offered(pid);
+        let unknown = offered.unknown.into_iter();
+        let unknown = unknown.map(|(id, why)| (id, Err(format!("its scaling is unknown: {why}"))));
+        self.ranges.extend(unknown);
+        if offered.units.is_empty() {
             return;
         }
         let answers = obd.elm.request(&Request::current_data(pid));
-        for id in units {
+        for id in offered.units {
             let range = match answers.as_ref().map(|a| a.get(&id)) {
                 Ok(Some(Ok(message))) if message.len() == 2 + length => Ok(message[2 + byte]),
                 _ => Err("its scaling could not be read".to_owned()),
@@ -142,6 +138,7 @@ impl Sampling {
         if self.state != "ok" {
             return None;
         }
+        self.asked = true;
         let answers = match obd.elm.request(&Request::current_data(self.sensor.pid)) {
             Ok(answers) => answers,
             Err(e) => {
@@ -196,7 +193,7 @@ impl Sampling {
                 self.sensor.name, id
             ));
         }
-        if chosen != Some(ENGINE) && self.units.contains(&ENGINE) {
+        if self.asked && chosen != Some(ENGINE) && self.units.contains(&ENGINE) {
             let why = self.errors.get(&ENGINE).map_or("no answer", String::as_str);
             notes.push(format!(
                 "{}: the engine unit 7E8 gave no value: {why}",
@@ -260,6 +257,10 @@ fn take_samples(
                 Some(false) => silent += 1,
                 None => {}
             }
+            // Nothing more can be sent, and what comes next would hide why.
+            if let Some(cause) = obd.elm.lost() {
+                return Some(cause.to_owned());
+            }
             if silent >= GIVE_UP_AFTER {
                 return Some(format!(
                     "the car stopped answering: {GIVE_UP_AFTER} requests in a row got no answer"
@@ -300,6 +301,7 @@ pub fn live_until(
     if obd.engine_is_silent() {
         notes.push(ENGINE_SILENT.into());
     }
+    notes.extend(obd.problems());
     if let Some(reason) = ended {
         notes.push(format!("sampling ended early: {reason}"));
         for one in &mut sampling {

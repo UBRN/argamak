@@ -151,7 +151,7 @@ fn nothing_is_sent_after_a_timeout() {
     );
     assert_eq!(
         elm.request(&Request::current_data(0x05)),
-        Err(ElmError::Dead)
+        Err(ElmError::Dead(ElmError::Timeout.to_string()))
     );
     assert_eq!(sent_after(&log, "010C"), [""; 0]);
 }
@@ -160,7 +160,7 @@ fn nothing_is_sent_after_a_timeout() {
 
 #[test]
 fn no_next_request_on_top_of_a_pending_one() {
-    let car = car(&[("22A001", "652 03 7F 22 78")]);
+    let car = car(&[("22A001", "652 03 7F 22 78 00 00 00 00")]);
     let log = car.log();
     let zones = read_zones(Box::new(car), None, false).unwrap();
     assert_eq!(sent_after(&log, "22A001"), [""; 0]);
@@ -303,7 +303,7 @@ fn an_unconfirmed_session_change_is_reported() {
     assert_eq!(sent_after(&log, "1003"), [""; 0]);
 
     // A plain refusal is certain; reading goes on in the default session.
-    let refused = one_zone(&[("1003", "652 03 7F 10 22")], "B001").unwrap();
+    let refused = one_zone(&[("1003", "652 03 7F 10 22 00 00 00 00")], "B001").unwrap();
     assert!(refused.notes.iter().any(|n| n.contains("not opened")));
     assert_eq!(refused.zones[0].session, Some("default"));
 }
@@ -313,14 +313,14 @@ fn an_unconfirmed_session_change_is_reported() {
 #[test]
 fn a_damaged_zone_reply_is_an_error_without_data_in_it() {
     let replies = [
-        "652 05 62 A0 02 01 01",          // other identifier
+        "652 05 62 A0 02 01 01 00 00",    // other identifier
         "652 10 14 62 A0 01 54 45 53",    // cut off
-        "652 03 62 A0 01",                // no data
+        "652 03 62 A0 01 00 00 00 00",    // no data
         "652 04 62 A0 01 01 <DATA ERROR", // adapter saw a bad frame
         "BUFFER FULL",
-        "652 03 7F 22 78",
+        "652 03 7F 22 78 00 00 00 00",
         "7E8 04 62 A0 01 01 00 00 00", // another unit
-        "652 04 62 A0 01 01\r653 04 62 A0 01 01",
+        "652 04 62 A0 01 01 00 00 00\r653 04 62 A0 01 01",
     ];
     for reply in replies {
         let text = match one_zone(&[("22A001", reply)], "A001") {
@@ -487,8 +487,8 @@ fn backup_is_private_skips_identity_and_diff_shows_the_change() {
     let second = save(
         "b",
         &[
-            ("22A002", "652 04 62 A0 02 01"),
-            ("22A003", "652 03 7F 22 31"),
+            ("22A002", "652 04 62 A0 02 01 00 00 00"),
+            ("22A003", "652 03 7F 22 31 00 00 00 00"),
         ],
     );
     assert_eq!(first.source, Source::Simulator);
@@ -695,11 +695,11 @@ fn pending_survives_whatever_else_arrived() {
     for rest in [
         "BUFFER FULL",
         "nonsense",
-        "652 05 62 A0 02 01 01",
-        "653 04 62 A0 01 01",
+        "652 05 62 A0 02 01 01 00 00",
+        "653 04 62 A0 01 01 00 00 00",
         "652 10 14 62 A0 01 54 45 53",
     ] {
-        let reply = format!("652 03 7F 22 78\r{rest}");
+        let reply = format!("652 03 7F 22 78 00 00 00 00\r{rest}");
         let car = car(&[("22A001", &reply)]);
         let log = car.log();
         let _ = read_zones(Box::new(car), None, false);
@@ -713,8 +713,13 @@ fn pending_survives_whatever_else_arrived() {
 
 #[test]
 fn unexpected_data_after_the_prompt_ends_the_connection() {
-    for stray in ["LV RESET", "ELM327 v1.5", "652 04 62 A0 01 00", "?"] {
-        let reply = format!("652 04 62 A0 01 01\r\r>{stray}");
+    for stray in [
+        "LV RESET",
+        "ELM327 v1.5",
+        "652 04 62 A0 01 00 00 00 00",
+        "?",
+    ] {
+        let reply = format!("652 04 62 A0 01 01 00 00 00\r\r>{stray}");
         let car = car(&[("22A001", &reply)]);
         let log = car.log();
         let zones = read_zones(Box::new(car), None, false).unwrap();
@@ -722,7 +727,7 @@ fn unexpected_data_after_the_prompt_ends_the_connection() {
         assert_eq!(sent_after(&log, "22A001"), [""; 0], "{stray}");
     }
     // Blank space and a bare second prompt are harmless.
-    let reply = "652 04 62 A0 01 01\r\r>\r\n >";
+    let reply = "652 04 62 A0 01 01 00 00 00\r\r>\r\n >";
     let zones = read_zones(sim(&[("22A001", reply)]), None, false).unwrap();
     assert!(zones.zones[1].ok);
 }
@@ -790,7 +795,7 @@ fn car_with_every_zone_refused() -> Simulator {
     for did in [
         "A001", "A002", "A003", "A004", "A005", "B001", "B002", "B003", "B004",
     ] {
-        car.answer(&format!("22{did}"), "652 03 7F 22 31");
+        car.answer(&format!("22{did}"), "652 03 7F 22 31 00 00 00 00");
     }
     car
 }

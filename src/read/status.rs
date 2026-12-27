@@ -33,10 +33,7 @@ pub fn status(config: &Config, transport: Box<dyn Transport>) -> Result<Status, 
         Ok(obd) => {
             let units = obd.units.keys().map(ToString::to_string).collect();
             let silent_engine = obd.engine_is_silent().then(|| ENGINE_SILENT.to_owned());
-            let problems: Vec<String> = silent_engine
-                .into_iter()
-                .chain(obd.units.into_values().flatten())
-                .collect();
+            let problems: Vec<String> = silent_engine.into_iter().chain(obd.problems()).collect();
             let reason = (!problems.is_empty()).then(|| problems.join("; "));
             let protocol = "ISO 15765-4 CAN, 11-bit, 500 kbit/s".to_owned();
             (reason, units, Some(protocol))

@@ -1,5 +1,5 @@
 //! One connection to an ELM327, and one request at a time. When the state of the
-//! adapter or of a request is not certain, the connection is dead and nothing more is sent.
+//! adapter or of a request is not certain, the connection is lost and nothing more is sent.
 
 use super::change_request::ChangeRequest;
 use super::command::{AtCommand, Command};
@@ -50,7 +50,8 @@ pub type Answers = BTreeMap<CanId, Result<Vec<u8>, ElmError>>;
 /// One adapter connection. Methods take `&mut self`: one request at a time.
 pub struct Elm<T: ?Sized = dyn Transport> {
     pub(super) transport: Box<T>,
-    pub(super) dead: bool,
+    /// What first made the state of the connection uncertain. Nothing is sent after that.
+    pub(super) lost: Option<String>,
     pub(super) timeouts: Timeouts,
     /// Bytes that came after the last prompt.
     pub(super) leftover: Vec<u8>,
@@ -72,10 +73,10 @@ fn is_busy(answer: &Result<Vec<u8>, ElmError>) -> bool {
 }
 
 /// Takes the answers to a repeated request. What a unit has already answered
-/// stays; only those that were busy, or silent, are filled in.
+/// stays, also when it is silent now; only what was missing or wrong is filled in.
 fn take_over(answers: &mut Answers, again: Answers) {
     for (id, answer) in again {
-        if answers.get(&id).is_none_or(is_busy) {
+        if answers.get(&id).is_none_or(Result::is_err) {
             answers.insert(id, answer);
         }
     }
@@ -85,7 +86,7 @@ impl<T: Transport + ?Sized> Elm<T> {
     pub(super) fn new(transport: Box<T>, timeouts: Timeouts) -> Elm<T> {
         Elm {
             transport,
-            dead: false,
+            lost: None,
             timeouts,
             leftover: Vec::new(),
             heard_from: BTreeSet::new(),
@@ -97,6 +98,11 @@ impl<T: Transport + ?Sized> Elm<T> {
 
     pub fn source(&self) -> Source {
         self.transport.source()
+    }
+
+    /// What made the connection uncertain, if anything did.
+    pub fn lost(&self) -> Option<&str> {
+        self.lost.as_deref()
     }
 
     pub fn heard_from(&self) -> &BTreeSet<CanId> {
@@ -118,15 +124,23 @@ impl<T: Transport + ?Sized> Elm<T> {
             self.echo_off |= matches!(command, AtCommand::EchoOff);
             Ok(())
         } else {
-            self.dead = true;
-            Err(unsupported())
+            let error = unsupported();
+            self.abandon(&error);
+            Err(error)
         }
     }
 
     /// Supply voltage measured by the adapter itself.
     pub fn voltage(&mut self) -> Result<f64, ElmError> {
         let command = Command::Adapter(AtCommand::Voltage);
-        let text = self.exchange(&command, self.timeouts.adapter)?;
+        let text = self
+            .exchange(&command, self.timeouts.adapter)
+            .inspect_err(|e| {
+                // A clear answer: this adapter cannot measure. Nothing else is in doubt.
+                if *e == ElmError::UnknownCommand {
+                    self.lost = None;
+                }
+            })?;
         lines(&text)
             .next()
             .and_then(|answer| answer.strip_suffix('V'))
@@ -145,7 +159,7 @@ impl<T: Transport + ?Sized> Elm<T> {
         }
         let mut answers = self.ask(request)?;
         for pause in self.timeouts.busy {
-            if self.dead || !answers.values().any(is_busy) {
+            if self.lost.is_some() || !answers.values().any(is_busy) {
                 break;
             }
             std::thread::sleep(pause);
@@ -167,33 +181,32 @@ impl<T: Transport + ?Sized> Elm<T> {
         Ok(())
     }
 
-    /// The first request to the whole car: which values each unit offers. It also settles how the
-    /// units send their frames. A standard unit fills each one to eight bytes, so a shorter one has
-    /// lost something. A unit that sends the very same short frame twice does not fill them.
-    pub fn first_request(&mut self) -> Result<Answers, ElmError> {
-        let request = Request::current_data(0x00);
-        let first = self.exchange(&Command::Car(&request), self.timeouts.car)?;
-        let answers = self.judge(request.bytes(), &first)?;
-        if !self.dead && answers.values().any(is_busy) {
-            return self.request(&request);
-        }
-        let short = frames::cut_to_length(&first);
-        if self.dead || short.is_empty() {
-            return Ok(answers);
-        }
-        let second = self.exchange(&Command::Car(&request), self.timeouts.car)?;
-        let again = frames::cut_to_length(&second);
-        let alike = short
-            .iter()
-            .filter(|(id, line)| again.get(id) == Some(line));
-        self.shape.unfilled.extend(alike.map(|(id, _)| *id));
-        self.judge(request.bytes(), &second)
-    }
-
-    /// One request, sent once.
+    /// One request. A standard unit fills each frame to eight bytes, so a shorter one has lost
+    /// something, or the unit does not fill them. Then the request is sent again: a unit that gives
+    /// the very same short frame twice does not fill them.
     fn ask(&mut self, request: &Request) -> Result<Answers, ElmError> {
-        let text = self.exchange(&Command::Car(request), self.timeouts.car)?;
-        self.judge(request.bytes(), &text)
+        let mut text = self.exchange(&Command::Car(request), self.timeouts.car)?;
+        let mut answers = self.judge(request.bytes(), &text)?;
+        for _ in 0..REPEATS_FOR_SHORT_FRAMES {
+            let short = self.shape.doubtful(&text);
+            if self.lost.is_some() || short.is_empty() {
+                break;
+            }
+            let again = self.exchange(&Command::Car(request), self.timeouts.car)?;
+            let repeated = self.shape.doubtful(&again);
+            let alike = short
+                .iter()
+                .filter(|(id, line)| repeated.get(id) == Some(line));
+            let unfilled: Vec<CanId> = alike.map(|(id, _)| *id).collect();
+            self.shape.unfilled.extend(unfilled);
+            match self.judge(request.bytes(), &again) {
+                Ok(more) => take_over(&mut answers, more),
+                Err(e) if e.is_fatal() => return Err(e),
+                Err(_) => break,
+            }
+            text = again;
+        }
+        Ok(answers)
     }
 
     /// What each unit answered to `sent`, and whether it is safe to go on.
@@ -204,8 +217,11 @@ impl<T: Transport + ?Sized> Elm<T> {
         let waiting: BTreeSet<CanId> = lines(text)
             .filter_map(|line| pending_from(line, extended))
             .collect();
-        let replies = frames::parse(text, &self.shape)
-            .inspect_err(|e| self.dead |= e.is_fatal() || !waiting.is_empty())?;
+        let replies = frames::parse(text, &mut self.shape).inspect_err(|e| {
+            if e.is_fatal() || !waiting.is_empty() {
+                self.abandon(e);
+            }
+        })?;
         let answers: Answers = replies
             .into_iter()
             .map(|(id, reply)| (id, reply.and_then(|m| match_reply(sent, m))))
@@ -213,10 +229,14 @@ impl<T: Transport + ?Sized> Elm<T> {
         // A unit that is still busy would answer on top of the next request. Only
         // its own final answer to this request settles that.
         let settled = |id| matches!(answers.get(id), Some(Ok(_) | Err(ElmError::Negative(_))));
-        self.dead |= !waiting.iter().all(settled);
+        if !waiting.iter().all(settled) {
+            self.abandon(&ElmError::Pending);
+        }
         // Nor is it safe to go on after a reply that does not fit the request.
-        let misfit = |a: &Result<Vec<u8>, ElmError>| a.as_ref().is_err_and(ElmError::is_fatal);
-        self.dead |= answers.values().any(misfit);
+        let errors = answers.values().filter_map(|answer| answer.as_ref().err());
+        if let Some(misfit) = errors.into_iter().find(|e| e.is_fatal()) {
+            self.abandon(misfit);
+        }
         Ok(answers)
     }
 
@@ -229,15 +249,16 @@ impl<T: Transport + ?Sized> Elm<T> {
     fn only_from(&mut self, id: CanId, mut answers: Answers) -> Result<Vec<u8>, ElmError> {
         let answer = answers.remove(&id);
         if !answers.is_empty() {
-            self.dead = true;
+            self.abandon(&ElmError::Mismatch);
             return Err(ElmError::Mismatch);
         }
         answer.unwrap_or(Err(ElmError::NoData))
     }
 
-    /// Gives the connection up: the caller no longer knows what state it is in.
-    pub fn abandon(&mut self) {
-        self.dead = true;
+    /// Gives the connection up: nobody knows what state it is in after `cause`. The first cause is
+    /// the one that is remembered.
+    pub fn abandon(&mut self, cause: &ElmError) {
+        self.lost.get_or_insert_with(|| cause.to_string());
     }
 
     /// Writes one command and collects the text up to the prompt.
@@ -265,13 +286,13 @@ impl<T: Transport + ?Sized> Elm<T> {
         limit: Duration,
         send: impl FnOnce(&mut T) -> std::io::Result<()>,
     ) -> Result<String, ElmError> {
-        if self.dead {
-            return Err(ElmError::Dead);
+        if let Some(cause) = &self.lost {
+            return Err(ElmError::Dead(cause.clone()));
         }
         // A reset restores a known state, so what was waiting before it is moot.
-        let waiting = self.waiting_input().inspect_err(|_| self.dead = true)?;
+        let waiting = self.waiting_input().inspect_err(|e| self.abandon(e))?;
         if let Some(error) = unexplained(&waiting).filter(|_| !sent.reset) {
-            self.dead = true;
+            self.abandon(&error);
             return Err(error);
         }
         let mut received = Vec::new();
@@ -286,11 +307,11 @@ impl<T: Transport + ?Sized> Elm<T> {
             let heard = lines(&text).filter_map(|line| sender(line, extended));
             self.heard_from.extend(heard);
         }
-        outcome.inspect_err(|_| self.dead = true)?;
+        outcome.inspect_err(|e| self.abandon(e))?;
         self.leftover = received.split_off(end.map_or(received.len(), |end| end + 1));
         let text = String::from_utf8_lossy(&received[..end.unwrap_or(received.len())]);
         if let Some(error) = self.doubt(sent, &text).filter(|_| !sent.reset) {
-            self.dead = true;
+            self.abandon(&error);
             return Err(error);
         }
         Ok(text.into_owned())
@@ -400,6 +421,9 @@ struct Sent<'a> {
     /// The service of a request to the car.
     service: Option<u8>,
 }
+
+/// Once for the comparison, and once more for a unit that was busy or silent the first time.
+const REPEATS_FOR_SHORT_FRAMES: usize = 2;
 
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 

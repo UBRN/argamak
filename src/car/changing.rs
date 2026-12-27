@@ -37,9 +37,10 @@ impl Session<'_, dyn ChangeTransport> {
     /// After anything but a clear answer nobody knows what the unit did. Then nothing more is sent
     /// here, not even the request to leave the session: the unit leaves it by itself.
     fn or_abandon(&mut self, answer: Result<(), ElmError>) -> Result<(), ElmError> {
-        if !matches!(answer, Ok(()) | Err(ElmError::Negative(_))) {
-            self.elm.abandon();
-        }
-        answer
+        answer.inspect_err(|e| {
+            if !matches!(e, ElmError::Negative(_)) {
+                self.elm.abandon(e);
+            }
+        })
     }
 }

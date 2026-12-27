@@ -13,6 +13,29 @@ pub(super) struct Shape {
     pub extended: bool,
     /// Standard units that are known not to fill their frames to eight bytes.
     pub unfilled: BTreeSet<CanId>,
+    /// Units that have sent a frame filled up to eight bytes.
+    pub filled: BTreeSet<CanId>,
+}
+
+impl Shape {
+    /// Whether a frame of this unit may be shorter than eight bytes and still be whole. Standard OBD
+    /// frames are filled (ISO 15765-4). Other units may cut a frame to what it uses, but one that has
+    /// filled a frame once does not: a shorter one has lost bytes, and could be read as another value.
+    fn may_cut(&self, id: CanId) -> bool {
+        self.unfilled.contains(&id) || !(id.is_obd_answer() || self.filled.contains(&id))
+    }
+
+    /// The lines in which a standard unit sent one short message in a frame that is exactly as long
+    /// as the message, when it is not known whether that unit fills its frames.
+    pub(super) fn doubtful(&self, text: &str) -> BTreeMap<CanId, String> {
+        let short = |line| {
+            let (id, bytes) = frame(line, false).ok()?;
+            let exact = bytes.len() < 8 && bytes.len() == 1 + usize::from(bytes[0]);
+            let known = self.unfilled.contains(&id) || self.filled.contains(&id);
+            (id.is_obd_answer() && exact && !known).then(|| (id, line.to_owned()))
+        };
+        lines(text).map(unprefixed).filter_map(short).collect()
+    }
 }
 
 pub(super) fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -97,16 +120,14 @@ struct Sender {
     damaged: Option<ElmError>,
 }
 
-/// Whether a frame of `length` bytes, of which `used` carry the message, lost
-/// nothing. Standard OBD frames have eight bytes (ISO 15765-4): a shorter one
-/// has lost some, and could then be read as another message. A unit that may
-/// cut a frame to what it uses can also send fewer.
+/// Whether a frame of `length` bytes, of which `used` carry the message, lost nothing.
 fn whole(length: usize, used: usize, may_cut: bool) -> bool {
     length == 8 || (may_cut && length == used)
 }
 
 impl Sender {
-    fn add(&mut self, frame: &[u8], may_cut: bool) -> Result<(), ElmError> {
+    /// Takes one frame. Gives whether it was filled up behind the message.
+    fn add(&mut self, frame: &[u8], may_cut: bool) -> Result<bool, ElmError> {
         let (&first, rest) = frame.split_first().ok_or(ElmError::Garbled)?;
         let low = usize::from(first & 0x0F);
         match first >> 4 {
@@ -120,6 +141,7 @@ impl Sender {
                     .filter(|_| whole(frame.len(), 1 + low, may_cut));
                 self.messages
                     .push(data.ok_or(ElmError::Truncated)?.to_vec());
+                return Ok(1 + low < frame.len());
             }
             // The first frame of a long message holds its length and 6 bytes.
             1 if self.long.is_none() => {
@@ -150,11 +172,12 @@ impl Sender {
                 if long.data.len() == long.length {
                     self.messages.extend(self.long.take().map(|done| done.data));
                 }
+                return Ok(1 + wanted < frame.len());
             }
             0 | 1 => return Err(ElmError::Truncated),
             _ => return Err(ElmError::Garbled),
         }
-        Ok(())
+        Ok(false)
     }
 
     fn finish(self) -> Result<Vec<Vec<u8>>, ElmError> {
@@ -177,27 +200,20 @@ fn is_pending(message: &[u8]) -> bool {
 /// The messages of each control unit, by its CAN identifier.
 pub type Replies = BTreeMap<CanId, Result<Vec<Vec<u8>>, ElmError>>;
 
-/// The lines in which a standard unit sent one short message in a frame that is
-/// exactly as long as the message.
-pub(super) fn cut_to_length(text: &str) -> BTreeMap<CanId, &str> {
-    let short = |line| {
-        let (id, bytes) = frame(line, false).ok()?;
-        let exact = bytes.len() < 8 && bytes.len() == 1 + usize::from(bytes[0]);
-        (id.is_obd_answer() && exact).then_some((id, line))
-    };
-    lines(text).map(unprefixed).filter_map(short).collect()
-}
-
 /// Turns the text before the prompt into messages.
 ///
 /// A line that is not a frame spoils the whole reply. A broken sequence spoils
 /// the reply of its sender only, so that the others can still be read.
 pub fn parse_reply(text: &str, extended: bool) -> Result<Replies, ElmError> {
-    let unfilled = BTreeSet::new();
-    parse(text, &Shape { extended, unfilled })
+    let mut shape = Shape {
+        extended,
+        ..Shape::default()
+    };
+    parse(text, &mut shape)
 }
 
-pub(super) fn parse(text: &str, shape: &Shape) -> Result<Replies, ElmError> {
+/// The same for a connection that remembers how its units fill their frames.
+pub(super) fn parse(text: &str, shape: &mut Shape) -> Result<Replies, ElmError> {
     let extended = shape.extended;
     let mut senders: BTreeMap<CanId, Sender> = BTreeMap::new();
     let mut failure = None;
@@ -217,8 +233,11 @@ pub(super) fn parse(text: &str, shape: &Shape) -> Result<Replies, ElmError> {
         let (id, bytes) = frame(line, extended)?;
         let sender = senders.entry(id).or_default();
         if sender.damaged.is_none() {
-            let may_cut = !id.is_obd_answer() || shape.unfilled.contains(&id);
-            sender.damaged = sender.add(&bytes, may_cut).err();
+            match sender.add(&bytes, shape.may_cut(id)) {
+                Ok(true) => drop(shape.filled.insert(id)),
+                Ok(false) => {}
+                Err(e) => sender.damaged = Some(e),
+            }
         }
     }
     let replies: Replies = senders

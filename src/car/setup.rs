@@ -10,12 +10,14 @@ use std::time::Instant;
 /// The name an adapter may be shown with. Everything else it says at reset,
 /// which could be anything, is dropped.
 fn adapter_name(line: &str) -> Option<String> {
-    let version = line.split_once("ELM327 v")?.1.split_whitespace().next()?;
+    let named = line.split_once("ELM327 ")?.1.strip_prefix(['v', 'V'])?;
+    let version = named.split_whitespace().next()?;
     let digits =
         |part: &str| (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
     let number = version.strip_suffix(|c: char| c.is_ascii_lowercase());
-    let (major, minor) = number.unwrap_or(version).split_once('.')?;
-    (digits(major) && digits(minor)).then(|| format!("ELM327 v{version}"))
+    let parts: Vec<&str> = number.unwrap_or(version).split('.').collect();
+    let known = matches!(parts.len(), 2 | 3) && parts.into_iter().all(digits);
+    known.then(|| format!("ELM327 v{version}"))
 }
 
 /// The adapter's name from its answer to a reset, or why there is none.
@@ -27,8 +29,10 @@ fn identified(reply: &str) -> Result<String, ElmError> {
     let readable = reply
         .chars()
         .all(|c| c.is_ascii_graphic() || c.is_ascii_whitespace());
-    let another_name = lines(reply)
-        .any(|line| line != "ATZ" && !line.contains("ELM327") && failure_line(line).is_none());
+    if readable && lines(reply).any(|line| line.contains("ELM327")) {
+        return Err(ElmError::UnknownVersion);
+    }
+    let another_name = lines(reply).any(|line| line != "ATZ" && failure_line(line).is_none());
     Err(match readable && another_name {
         true => ElmError::NotElm327,
         false => ElmError::Garbled,
@@ -68,7 +72,12 @@ impl<T: Transport + ?Sized> Elm<T> {
     /// doing, so a second one is tried after the line has gone quiet.
     fn reset_twice(&mut self) -> Result<String, ElmError> {
         let outcome = match self.reset() {
-            Err(ElmError::Garbled | ElmError::NotElm327 | ElmError::Timeout) => {
+            Err(
+                ElmError::Garbled
+                | ElmError::NotElm327
+                | ElmError::UnknownVersion
+                | ElmError::Timeout,
+            ) => {
                 self.settle()?;
                 self.reset()
             }
@@ -91,7 +100,7 @@ impl<T: Transport + ?Sized> Elm<T> {
             }
         }
         // Only resets were sent so far, and a reset restores a known state.
-        self.dead = false;
+        self.lost = None;
         self.leftover.clear();
         Ok(())
     }
@@ -177,5 +186,24 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn other_ways_to_write_the_version_are_understood() {
+        for (banner, name) in [
+            ("ELM327 V1.5\r\r>", "ELM327 v1.5"),
+            ("ELM327 v1.5.1\r\r>", "ELM327 v1.5.1"),
+            ("ELM327 v1.4b\r\r>", "ELM327 v1.4b"),
+        ] {
+            let found = set_up(vec![vec![(0, banner)]]);
+            assert_eq!(found.as_deref(), Ok(name));
+        }
+        // Readable, so the serial speed is not the cause.
+        let odd = vec![(0, "ELM327 mini\r\r>")];
+        let error = set_up(vec![odd.clone(), odd]).unwrap_err().to_string();
+        assert!(
+            error.contains("version") && !error.contains("speed"),
+            "{error}"
+        );
     }
 }

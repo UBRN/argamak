@@ -41,6 +41,16 @@ pub fn module_faults(
     };
     let message = reply.map_err(|unread| failed(unread.reason))?;
     let (reported, codes) = decode_module_codes(&message).map_err(|e| failed(e.to_string()))?;
+    let (codes, others): (Vec<_>, Vec<_>) = codes
+        .into_iter()
+        .partition(|code| code.active || code.stored);
+    let mut notes = closed.notes;
+    if !others.is_empty() {
+        notes.push(format!(
+            "codes that are neither active nor stored, left out: {}",
+            others.len()
+        ));
+    }
     let ok = reported & FAULT_MASK == FAULT_MASK;
     let reason = (!ok).then(|| {
         format!(
@@ -56,7 +66,7 @@ pub fn module_faults(
         ok,
         codes: (ok || !codes.is_empty()).then_some(codes),
         reason,
-        notes: closed.notes,
+        notes,
     })
 }
 

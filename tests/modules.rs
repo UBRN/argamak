@@ -109,7 +109,12 @@ fn definitions_named_by_the_person_are_used_and_said_to_be_so() {
     );
 
     // Even a unit that will not identify itself can be read when named.
-    let read = zones(&named, car(&[("22F080", "664 03 7F 22 31")]), Some("A001")).unwrap();
+    let read = zones(
+        &named,
+        car(&[("22F080", "664 03 7F 22 31 00 00 00 00")]),
+        Some("A001"),
+    )
+    .unwrap();
     assert!(read.zones[0].ok);
 
     let wrong = config("psa-aee2010", Some("SMEG"));
@@ -150,7 +155,7 @@ fn a_backup_records_its_definitions_and_diff_uses_them() {
             .file
     };
     let first = save("a", &[]);
-    let second = save("b", &[("22A001", "664 04 62 A0 01 02")]);
+    let second = save("b", &[("22A001", "664 04 62 A0 01 02 00 00 00")]);
     let text = std::fs::read_to_string(&first).unwrap();
     assert!(text.contains("\"definitions\": \"RCC\""), "{text}");
     let diff = read::diff(&first, &second, Some(&fixtures())).unwrap();
@@ -233,15 +238,15 @@ fn an_empty_list_needs_a_complete_answer() {
 
     for silent in [
         "NO DATA",
-        "644 03 7F 19 11",
-        "644 03 59 02 09\r645 03 59 02 09",
+        "644 03 7F 19 11 00 00 00 00",
+        "644 03 59 02 09 00 00 00 00\r645 03 59 02 09",
     ] {
         let outcome = read::module_faults(&psa(), car(&[("190209", silent)]), "airbag");
         assert!(outcome.is_err(), "{silent}");
     }
     for damaged in [
-        "644 02 59 02",                // no availability mask
-        "644 05 59 02 09 12 34",       // a record cut off
+        "644 02 59 02 00 00 00 00 00", // no availability mask
+        "644 05 59 02 09 12 34 00 00", // a record cut off
         "644 07 59 02 09 00 00 00 09", // a code cannot be empty
         "644 10 0B 59 02 09 12 34 56", // second frame missing
     ] {
@@ -250,7 +255,7 @@ fn an_empty_list_needs_a_complete_answer() {
         assert!(list.is_none(), "{damaged}");
     }
     // A unit that does not report whether codes are stored cannot say "none".
-    let partial = [("190209", "644 03 59 02 01")];
+    let partial = [("190209", "644 03 59 02 01 00 00 00 00")];
     let faults = read::module_faults(&psa(), car(&partial), "airbag").unwrap();
     assert!(!faults.ok && faults.codes.is_none());
     assert!(faults.reason.unwrap().contains("stored"));
@@ -259,7 +264,7 @@ fn an_empty_list_needs_a_complete_answer() {
 #[test]
 fn a_module_that_wants_the_extended_session_gets_it_and_leaves_it() {
     let mut car = Box::new(Simulator::new());
-    car.answer_first("190209", "652 03 7F 19 7F");
+    car.answer_first("190209", "652 03 7F 19 7F 00 00 00 00");
     let log = car.log();
     let faults = read::module_faults(&psa(), car, "bsi").unwrap();
     assert!(faults.ok);
@@ -387,7 +392,11 @@ fn a_backup_records_version_identification_and_what_was_not_read() {
     );
 
     // Not readable: the reason is kept in its place.
-    let unread = read(&[("22F080", "652 03 7F 22 31")], "bsi", "unread");
+    let unread = read(
+        &[("22F080", "652 03 7F 22 31 00 00 00 00")],
+        "bsi",
+        "unread",
+    );
     assert!(unread["identification"][0]["raw"].is_null());
     assert!(unread["identification"][0]["error"].is_string());
     std::fs::remove_dir_all(dir).unwrap();
@@ -398,9 +407,26 @@ fn an_unconfirmed_session_is_reported_when_nothing_is_decoded() {
     // F080 is read only in the extended session and shows no known kind.
     let mut car = Box::new(Simulator::new());
     car.answer("22F080", &f080("00 99", "99 99 99 99"));
-    car.answer_first("22F080", "664 03 7F 22 31");
+    car.answer_first("22F080", "664 03 7F 22 31 00 00 00 00");
     car.answer("1001", "NO DATA");
     let error = zones(&psa(), car, None).err().unwrap();
     assert!(error.contains("not identified"), "{error}");
     assert!(error.contains("default session"), "{error}");
+}
+
+#[test]
+fn codes_that_are_neither_active_nor_stored_are_counted_and_not_listed() {
+    // The unit ignores the mask: 90 03 55 only failed at some time, 90 04 11 is stored.
+    let all = [(
+        "190209",
+        "644 10 0B 59 02 FF 90 03 55\r644 21 50 90 04 11 08 00 00",
+    )];
+    let faults = read::module_faults(&psa(), car(&all), "airbag").unwrap();
+    let codes: Vec<String> = faults.codes.unwrap().into_iter().map(|c| c.code).collect();
+    assert_eq!(codes, ["B1004-11"]);
+    assert!(
+        faults.notes.iter().any(|n| n.contains("left out: 1")),
+        "{:?}",
+        faults.notes
+    );
 }
