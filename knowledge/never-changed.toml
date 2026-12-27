@@ -1,0 +1,190 @@
+# Zones that are never changed, whatever a car's own file says. This list is kept
+# apart from the settings on purpose: it is read as a second opinion. A zone that
+# is on both lists fails a test, and the program refuses it too.
+#
+# Airbags, belts, brakes, stability, steering, driver assistance, immobiliser,
+# keys, mileage, emissions, vehicle identity, which equipment is fitted, and
+# firmware all belong here. The zones are still read before and after a change, to
+# see that nothing happened to them.
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2304"
+why = "the switch for the passenger airbag"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2304.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "230C"
+to = "2312"
+why = "seat belts and seat occupation"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/tree/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "231A"
+why = "the kind of gearbox"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/231A.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "231D"
+why = "tyre pressure warning"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/231D.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2325"
+why = "the kind of headlamps"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2325.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2326"
+why = "main beam assistant: it works together with the camera, so a change here alone is incomplete"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2326.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2333"
+why = "the kind of battery"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2333.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2344"
+why = "stability control"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2344.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2348"
+why = "cruise control and speed limiter"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2348.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2350"
+why = "the kind of vehicle"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2350.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2364"
+why = "power steering"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2364.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2395"
+why = "the kind of telematics unit"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2395.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "23FD"
+why = "automatic braking"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/23FD.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "242A"
+why = "collision warning"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/242A.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "244C"
+why = "lane keeping"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/244C.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2453"
+why = "distance control"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2453.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "2901"
+why = "the record of who coded the unit and when"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2901.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "D501"
+to = "D5C8"
+why = "which control units the car has, airbag and brakes among them"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/tree/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "bsi"
+zone = "DBA2"
+why = "the mileage"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/DBA2.yml"]
+
+[[never]]
+profile = "psa-aee2010"
+module = "ivi"
+zone = "2102"
+why = "the order of the wires to the screen; a wrong value has made a unit unusable"
+evidence = "reported"
+origin = "fact"
+sources = ["https://github.com/Barracuda09/PyPSADiag/issues/172"]

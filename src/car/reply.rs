@@ -1,0 +1,199 @@
+//! Matches replies to requests: which message is the final answer, and what a refusal means.
+
+use super::error::ElmError;
+use super::sensors::data_length;
+
+/// "Busy, repeat request": the unit did not do it, and may if asked again.
+pub const BUSY: u8 = 0x21;
+
+/// Words for the reasons a control unit gives when it refuses.
+pub fn refusal(code: u8) -> String {
+    let words = match code {
+        0x10 => "general reject",
+        0x11 => "service not supported",
+        0x12 => "subfunction not supported",
+        0x13 => "wrong message length",
+        0x14 => "response too long",
+        BUSY => "busy, another diagnostic tool may be talking to it",
+        0x22 => "conditions not correct",
+        0x25 => "a part behind the module did not answer it",
+        0x31 => "not available (request out of range)",
+        0x33 => "security access required",
+        0x35 => "the key is wrong for this unit",
+        0x36 => "locked after too many wrong keys",
+        0x37 => "still locked from an earlier attempt",
+        0x72 => "the unit could not store the value",
+        0x78 => "response pending",
+        0x7E => "subfunction not supported in this session",
+        0x7F => "service not supported in this session",
+        _ => "negative response",
+    };
+    format!("{words} (0x{code:02X})")
+}
+
+/// What units fill unused bytes of a frame with.
+const FILLER: [u8; 5] = [0x00, 0x55, 0xAA, 0xCC, 0xFF];
+
+/// Some cars count padding into the length of a mode 01 reply (seen: a Renault
+/// that appends AA to 0100). The data has a fixed length and comes first, so a
+/// tail of one repeated filler byte is dropped. Any other tail is left for the
+/// decoder to refuse.
+fn without_filler(mut message: Vec<u8>) -> Vec<u8> {
+    let Some(end) = message.get(1).and_then(|&pid| data_length(pid)) else {
+        return message;
+    };
+    // the service and the parameter come before the data
+    if let Some(&[first, ref rest @ ..]) = message.get(2 + end..)
+        && FILLER.contains(&first)
+        && rest.iter().all(|&byte| byte == first)
+    {
+        message.truncate(2 + end);
+    }
+    message
+}
+
+/// The final answer in what one control unit sent for the request `sent`. Every message
+/// must belong to the request; "response pending" and "busy" may only come
+/// before it.
+pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmError> {
+    let service = sent[0];
+    // Bytes after the service that the unit repeats, and whether data must follow.
+    let (echo, needs_data) = match service {
+        0x01 => (&sent[1..2], true),
+        0x22 => (&sent[1..3], true),
+        0x19 => (&sent[1..2], true),
+        0x10 => (&sent[1..2], false),
+        // The seed must come with 03; nothing comes with 04.
+        0x27 => (&sent[1..2], sent[1] == 0x03),
+        0x2E => (&sent[1..3], false),
+        _ => (&sent[..0], false),
+    };
+
+    let mut answer = None;
+    let mut pending = false;
+    let mut busy = false;
+    for message in messages {
+        if answer.is_some() {
+            return Err(ElmError::Mismatch);
+        }
+        match message[..] {
+            [0x7F, about, 0x78] if about == service => pending = true,
+            [0x7F, about, BUSY] if about == service => busy = true,
+            [0x7F, about, code] if about == service => answer = Some(Err(ElmError::Negative(code))),
+            [first, ..] if first == service + 0x40 && message[1..].starts_with(echo) => {
+                if needs_data && message.len() == 1 + echo.len() {
+                    return Err(ElmError::Empty);
+                }
+                answer = Some(Ok(match service {
+                    0x01 => without_filler(message),
+                    _ => message,
+                }));
+            }
+            _ => return Err(ElmError::Mismatch),
+        }
+    }
+    answer.unwrap_or(Err(match (pending, busy) {
+        (true, _) => ElmError::Pending,
+        (false, true) => ElmError::Negative(BUSY),
+        (false, false) => ElmError::Empty,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::guard::Request;
+    use super::*;
+
+    fn run(request: Request, messages: &[&[u8]]) -> Result<Vec<u8>, ElmError> {
+        match_reply(
+            request.bytes(),
+            messages.iter().map(|m| m.to_vec()).collect(),
+        )
+    }
+
+    #[test]
+    fn a_reply_must_belong_to_its_request() {
+        let did = || Request::read_identifier(0xF190);
+        let wrong: [&[u8]; 5] = [
+            &[0x62, 0xF1, 0x8C, 0x41], // other identifier
+            &[0x41, 0x0C, 0x00, 0x00], // other service
+            &[0x7F, 0x10, 0x31],       // refusal of another service
+            &[0x7F, 0x22],             // refusal cut off
+            &[0x62, 0xF1],             // identifier cut off
+        ];
+        for message in wrong {
+            assert_eq!(
+                run(did(), &[message]),
+                Err(ElmError::Mismatch),
+                "{message:02X?}"
+            );
+        }
+        let speed: &[u8] = &[0x41, 0x0D, 0x00];
+        assert_eq!(
+            run(Request::current_data(0x0C), &[speed]),
+            Err(ElmError::Mismatch)
+        );
+        // one unit gives one final answer
+        let answer: &[u8] = &[0x62, 0xF1, 0x90, 0x41];
+        assert_eq!(run(did(), &[answer, answer]), Err(ElmError::Mismatch));
+        let wait: &[u8] = &[0x7F, 0x22, 0x78];
+        assert_eq!(run(did(), &[answer, wait]), Err(ElmError::Mismatch));
+    }
+
+    #[test]
+    fn refusals_and_pending() {
+        let did = || Request::read_identifier(0xF190);
+        assert_eq!(
+            run(did(), &[&[0x7F, 0x22, 0x31]]),
+            Err(ElmError::Negative(0x31))
+        );
+        assert_eq!(run(did(), &[&[0x7F, 0x22, 0x78]]), Err(ElmError::Pending));
+        let answer: &[u8] = &[0x62, 0xF1, 0x90, 0x41];
+        assert_eq!(
+            run(did(), &[&[0x7F, 0x22, 0x78], answer]),
+            Ok(answer.to_vec())
+        );
+        // a short session answer is accepted
+        assert!(run(Request::extended_session(), &[&[0x50, 0x03]]).is_ok());
+    }
+
+    #[test]
+    fn an_answer_without_data_is_not_a_success() {
+        let did = Request::read_identifier(0xF190);
+        assert_eq!(run(did, &[&[0x62, 0xF1, 0x90]]), Err(ElmError::Empty));
+        let rpm = Request::current_data(0x0C);
+        assert_eq!(run(rpm, &[&[0x41, 0x0C]]), Err(ElmError::Empty));
+        assert_eq!(run(Request::stored_codes(), &[]), Err(ElmError::Empty));
+    }
+
+    #[test]
+    fn only_a_tail_of_filler_is_dropped_from_current_data() {
+        let cases: [(u8, &[u8], usize); 6] = [
+            (0x00, &[0x41, 0x00, 1, 2, 3, 4, 0xAA], 6),
+            (0x0C, &[0x41, 0x0C, 0x1A, 0xF8, 0x55, 0x55], 4),
+            (0x05, &[0x41, 0x05, 0x7B, 0x00], 3),
+            // not filler, mixed filler, and a parameter of unknown length
+            (0x05, &[0x41, 0x05, 0x00, 0x7B], 4),
+            (0x0C, &[0x41, 0x0C, 0x1A, 0xF8, 0x00, 0xAA], 6),
+            (0x11, &[0x41, 0x11, 0x22, 0x00], 4),
+        ];
+        for (pid, message, length) in cases {
+            let answer = run(Request::current_data(pid), &[message]).unwrap();
+            assert_eq!(answer, message[..length], "{message:02X?}");
+        }
+    }
+
+    #[test]
+    fn the_answer_to_a_change_names_what_was_changed() {
+        let write = [0x2E, 0x23, 0x27, 0x01];
+        let run = |sent: &[u8], reply: &[u8]| match_reply(sent, vec![reply.to_vec()]);
+        assert!(run(&write, &[0x6E, 0x23, 0x27]).is_ok());
+        assert_eq!(run(&write, &[0x6E, 0x23, 0x28]), Err(ElmError::Mismatch));
+        assert_eq!(
+            run(&write, &[0x7F, 0x2E, 0x33]),
+            Err(ElmError::Negative(0x33))
+        );
+        assert_eq!(run(&[0x27, 0x03], &[0x67, 0x03]), Err(ElmError::Empty));
+        assert!(run(&[0x27, 0x04, 1, 2, 3, 4], &[0x67, 0x04]).is_ok());
+    }
+}

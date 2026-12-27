@@ -1,0 +1,325 @@
+# Opel Corsa F and relatives, on the electronics PSA calls AEE2010.
+#
+# How to read and add entries: docs/KNOWLEDGE.md. Zones that must never be changed are in
+# knowledge/never-changed.toml, apart from this file on purpose.
+
+id = "psa-aee2010"
+name = "PSA AEE2010: Opel Corsa F and relatives"
+status = "unverified"
+notes = "Module addresses, settings and zone definitions come from public projects and have not been tried on a car by this project."
+# Pins 3/8 on AEE2010, 6/14 on newer cars, where 3/8 carries DoIP:
+# https://github.com/Barracuda09/PyPSADiag/pull/181
+# https://github.com/ludwig-v/arduino-psa-diag/commit/0d1305459
+serial_note = "PSA module diagnostics are usually on OBD pins 3/8, and an adapter that listens on 6/14 then needs a bridge cable. Newer cars answer on 6/14, where a bridge cable is wrong: try without it too. For brakes and steering public sources disagree."
+
+[[modules]]
+name = "bsi"
+label = "Body computer (BSI)"
+tx = "752"
+rx = "652"
+pins = "3/8"
+identify = ["F080"]
+codes = true
+identity = ["F18C", "F190"]
+# The supply voltage the unit measures, and the mileage.
+live = ["DA44", "DBA2"]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = [
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/ecu.yml",
+    "https://github.com/Barracuda09/PyPSADiag/blob/main/json/BMF/BSI2010.json",
+]
+
+# The body computer exists in two kinds, told apart by the part number in bytes
+# 1-5 of F080. The part numbers are those PSA-RE lists. PyPSADiag has one
+# definition file for the body computer; nothing shows that it fits every part.
+#
+# PSA-RE has seen two coding keys on the first kind. There is one attempt and no
+# search for a key, so it has none here and nothing of it can be changed.
+
+[[modules.variants]]
+name = "BSI2010"
+zone_file = "BSI2010.json"
+parts = [
+    "9664992380", "9665547280", "9665547480", "9665547580", "9674744280", "9674745380",
+    "9674980880", "9678355880", "9678355980", "9678356380", "9804067480", "9804764580",
+    "9806098380", "9806098480", "9806098680", "9806687780", "9806687880", "9806687980",
+    "9806688080", "9807054180", "9807531580", "9807531680", "9807532080", "9808029080",
+    "9808029280", "9812334380", "9813137080", "9813137180", "9819849580", "9819849680",
+    "9819850080", "9826902680", "9826902880",
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.full/BSI/BSI2010/ecu.yml"]
+
+[[modules.variants]]
+name = "BSI2010_EV"
+zone_file = "BSI2010.json"
+parts = ["9807682480", "9809154880"]
+coding_key = "B4E0"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/ecu.yml"]
+
+# Settings of the body computer: comfort and display only. Most of them say that
+# the car has a function; they do not make one that is not there.
+
+[[modules.variants.settings]]
+zone = "2327"
+name = "welcome_light"
+label = "Welcome and ambient lighting"
+length = 1
+mask = "01"
+choices = [
+    { name = "off", value = "00" },
+    { name = "on", value = "01" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2327.yml"]
+
+[[modules.variants.settings]]
+zone = "2330"
+name = "remote_window_closing"
+label = "Windows close with the remote control"
+length = 1
+mask = "01"
+choices = [
+    { name = "off", value = "00" },
+    { name = "on", value = "01" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2330.yml"]
+
+[[modules.variants.settings]]
+zone = "234D"
+name = "folding_mirrors"
+label = "Mirrors fold electrically"
+length = 1
+mask = "01"
+choices = [
+    { name = "off", value = "00" },
+    { name = "on", value = "01" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/234D.yml"]
+
+[[modules.variants.settings]]
+zone = "2353"
+name = "selective_unlocking"
+label = "Which doors unlock first"
+length = 1
+mask = "03"
+choices = [
+    { name = "all", value = "00" },
+    { name = "driver", value = "01" },
+    { name = "front", value = "02" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/2353.yml"]
+
+[[modules.variants.settings]]
+zone = "237A"
+name = "auto_lock_speed"
+label = "Speed at which the doors lock, in km/h"
+length = 1
+mask = "FF"
+choices = [
+    { name = "10", value = "0A" },
+    { name = "20", value = "14" },
+    { name = "30", value = "1E" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/237A.yml"]
+
+[[modules.variants.settings]]
+zone = "239B"
+name = "trip_computer"
+label = "Trip computer"
+length = 1
+mask = "01"
+choices = [
+    { name = "off", value = "00" },
+    { name = "on", value = "01" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/239B.yml"]
+
+[[modules.variants.settings]]
+zone = "239C"
+name = "black_panel"
+label = "Black panel mode of the instruments"
+length = 1
+mask = "01"
+choices = [
+    { name = "off", value = "00" },
+    { name = "on", value = "01" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/239C.yml"]
+
+[[modules.variants.settings]]
+zone = "23B4"
+name = "sound_menu"
+label = "Menu to choose the sounds of the car"
+length = 1
+mask = "01"
+choices = [
+    { name = "off", value = "00" },
+    { name = "on", value = "01" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/dids/23B4.yml"]
+
+# The multimedia unit exists in several kinds. Bytes 6-7 of F080 name the
+# supplier and bytes 19-22 the software variant; both must match. The RCC pair
+# was also seen in a reading published with PyPSADiag; the NAC and IVI pairs
+# rest on PSA-RE alone.
+[[modules]]
+name = "ivi"
+label = "Multimedia unit (RCC, NAC or IVI)"
+tx = "764"
+rx = "664"
+pins = "3/8"
+identify = ["F080"]
+codes = true
+identity = ["F18C", "F190"]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = [
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BTEL/RCC/ecu.yml",
+    "https://github.com/Barracuda09/PyPSADiag/blob/main/json/TELEMAT/RCC.json",
+]
+
+[[modules.variants]]
+name = "RCC"
+zone_file = "RCC.json"
+supplier = ["0003"]
+software = ["00000434"]
+coding_key = "F107"
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BTEL/RCC/ecu.yml"]
+
+# Settings of the RCC. A zone number means something else in a NAC or an IVI, so
+# they count for this kind only. The colour theme (2127) is longer than one frame
+# and cannot be sent yet.
+
+[[modules.variants.settings]]
+zone = "211F"
+name = "language"
+label = "Language of the screen"
+length = 1
+mask = "FC"
+choices = [
+    { name = "french", value = "00" },
+    { name = "english", value = "04" },
+    { name = "german", value = "08" },
+    { name = "spanish", value = "0C" },
+    { name = "italian", value = "10" },
+    { name = "portuguese", value = "14" },
+    { name = "dutch", value = "18" },
+    { name = "polish", value = "24" },
+    { name = "turkish", value = "30" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BTEL/RCC/dids/211F.yml"]
+
+[[modules.variants.settings]]
+zone = "2124"
+name = "brightness_menu"
+label = "Menu to set the brightness"
+length = 1
+mask = "80"
+choices = [
+    { name = "off", value = "00" },
+    { name = "on", value = "80" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BTEL/RCC/dids/2124.yml"]
+
+[[modules.variants.settings]]
+zone = "212F"
+name = "loudness"
+label = "Loudness control"
+length = 1
+mask = "20"
+choices = [
+    { name = "off", value = "00" },
+    { name = "on", value = "20" },
+]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BTEL/RCC/dids/212F.yml"]
+
+[[modules.variants]]
+name = "NAC"
+zone_file = "NAC.json"
+supplier = ["000D"]
+software = ["00002853", "00003113", "14785999", "15866399"]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/tree/master/diag/AEE2010.ev/BTEL/NAC"]
+
+[[modules.variants]]
+name = "IVI"
+zone_file = "IVI.json"
+supplier = ["006E"]
+software = ["00000B28"]
+evidence = "documented"
+origin = "Apache-2.0"
+sources = ["https://github.com/prototux/PSA-RE/tree/master/diag/AEE2010.full/BTEL/IVI"]
+
+# Safety modules: fault codes only, one module at a time. They have no zone
+# definitions here and nothing of theirs can ever be changed.
+[[modules]]
+name = "abs"
+label = "Brakes and stability (ABS/ESP)"
+tx = "6AD"
+rx = "68D"
+codes = true
+safety = true
+evidence = "documented"
+origin = "Apache-2.0"
+sources = [
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/ABS/ESP90/ecu.yml",
+    "https://github.com/ludwig-v/arduino-psa-diag/blob/master/ECU_LIST.md",
+]
+
+[[modules]]
+name = "airbag"
+label = "Airbag"
+tx = "744"
+rx = "644"
+pins = "3/8"
+codes = true
+safety = true
+evidence = "documented"
+origin = "Apache-2.0"
+sources = [
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/RBG/RBG_SPEED_UDS/ecu.yml",
+    "https://github.com/ludwig-v/arduino-psa-diag/blob/master/ECU_LIST.md",
+]
+
+[[modules]]
+name = "steering"
+label = "Power steering"
+tx = "6B5"
+rx = "695"
+codes = true
+safety = true
+evidence = "documented"
+origin = "Apache-2.0"
+sources = [
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/DAE/DAE_UDS/ecu.yml",
+    "https://github.com/Barracuda09/PyPSADiag/blob/main/json/DIRECTN/DAE_UDS.json",
+]

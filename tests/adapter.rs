@@ -1,51 +1,16 @@
 //! What goes wrong between the car and the program: bytes lost on the way,
 //! adapters that restart or answer something else, and units that are busy.
 
-use argamak::elm::{Elm, ElmError, parse_reply};
-use argamak::guard::Request;
-use argamak::obd::decode_codes;
-use argamak::ops::{self, Config};
-use argamak::profile;
-use argamak::sim::Simulator;
-use argamak::transport::CanId;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+mod common;
 
-fn config() -> Config {
-    Config {
-        port: None,
-        ble: None,
-        profile: profile::load("psa-aee2010").unwrap(),
-        zones_dir: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zones")),
-        definitions: None,
-    }
-}
+use argamak::car::{Elm, ElmError, Request, decode_codes, parse_reply};
+use argamak::knowledge::CanId;
+use argamak::link::sim::Simulator;
+use argamak::read;
+use common::{logged as car, psa, sent_after, times};
 
-type Log = Arc<Mutex<Vec<String>>>;
-
-fn car(misbehave: &[(&str, &str)]) -> (Box<Simulator>, Log) {
-    let mut car = Simulator::new();
-    for (command, reply) in misbehave {
-        car.answer(command, reply);
-    }
-    let log = car.log();
-    (Box::new(car), log)
-}
-
-fn sent_after(log: &Log, command: &str) -> Vec<String> {
-    let log = log.lock().unwrap();
-    let at = log.iter().position(|c| c == command).expect("command sent");
-    log[at + 1..].to_vec()
-}
-
-fn times(log: &Log, command: &str) -> usize {
-    log.lock().unwrap().iter().filter(|c| *c == command).count()
-}
-
-fn zone(car: Box<Simulator>, id: Option<&str>) -> Result<ops::Zones, String> {
-    let config = config();
-    let plan = ops::plan_zones(&config, "bsi", id)?;
-    ops::read_zones(&config, car, plan, false)
+fn zone(car: Box<Simulator>, id: Option<&str>) -> Result<read::Zones, String> {
+    common::read_zones(&psa(), car, "bsi", id)
 }
 
 // ---- bytes lost on the way -----------------------------------------------------------
@@ -128,14 +93,14 @@ fn a_car_that_counts_padding_into_the_length_is_still_read() {
         ("010C", "7E8 05 41 0C 1A F8 AA 00 00"),
     ];
     let (car, _) = self::car(&clio);
-    assert!(ops::faults(&config(), car).unwrap().stored.ok);
+    assert!(read::faults(&psa(), car).unwrap().stored.ok);
     let (car, _) = self::car(&clio);
-    let live = ops::live(&config(), car, &["rpm".to_owned()], 2).unwrap();
+    let live = read::live(&psa(), car, &["rpm".to_owned()], 2).unwrap();
     assert_eq!(live.readings[0].mean, Some(1726.0));
 
     // A tail that is not filler leaves open which bytes are the value.
     let (car, _) = self::car(&[("010C", "7E8 05 41 0C 1A F8 12 00 00")]);
-    let live = ops::live(&config(), car, &["rpm".to_owned()], 2).unwrap();
+    let live = read::live(&psa(), car, &["rpm".to_owned()], 2).unwrap();
     assert_eq!(live.readings[0].mean, None);
 }
 
@@ -155,7 +120,7 @@ fn echo_or_missing_headers_mean_the_adapter_restarted() {
         assert_eq!(sent_after(&log, "22A001"), [""; 0], "{reply:?}");
     }
     let (car, log) = self::car(&[("03", "43 00")]);
-    let faults = ops::faults(&config(), car).unwrap();
+    let faults = read::faults(&psa(), car).unwrap();
     assert!(faults.stored.reason.unwrap().contains("restarted"));
     assert_eq!(sent_after(&log, "03"), [""; 0]);
 }
@@ -184,7 +149,7 @@ fn a_mismatched_or_empty_reply_ends_the_connection() {
 #[test]
 fn a_clone_that_does_not_call_itself_elm327_is_named_as_the_cause() {
     let (car, _) = self::car(&[("ATZ", "OBDII v1.5")]);
-    let error = ops::status(&config(), car).err().unwrap();
+    let error = read::status(&psa(), car).err().unwrap();
     assert!(
         error.contains("did not identify itself as an ELM327"),
         "{error}"
@@ -261,7 +226,7 @@ fn a_silent_part_behind_a_module_has_words() {
 #[test]
 fn the_adapter_waits_longer_for_fault_codes() {
     let (car, log) = self::car(&[]);
-    ops::faults(&config(), car).unwrap();
+    read::faults(&psa(), car).unwrap();
     let log = log.lock().unwrap();
     let at = |wanted: &str| log.iter().position(|c| c == wanted);
     for setting in ["ATAT0", "ATSTFF"] {
@@ -271,4 +236,37 @@ fn the_adapter_waits_longer_for_fault_codes() {
         );
         assert_eq!(log.iter().filter(|c| *c == setting).count(), 1);
     }
+}
+
+// ---- cars that do not fill their frames --------------------------------------------
+
+/// Two units that end each frame where the message ends.
+const UNFILLED: [(&str, &str); 4] = [
+    ("0100", "7E8 06 41 00 BE 3E B8 11\r7E9 06 41 00 80 00 00 01"),
+    ("03", "7E8 04 43 01 01 71\r7E9 02 43 00"),
+    ("07", "7E8 02 47 00\r7E9 02 47 00"),
+    ("0A", "7E8 02 4A 00\r7E9 02 4A 00"),
+];
+
+#[test]
+fn a_car_that_never_fills_its_frames_is_read() {
+    let (car, log) = car(&UNFILLED);
+    let faults = read::faults(&psa(), car).unwrap();
+    assert_eq!(
+        faults.stored.codes.as_deref(),
+        Some(&["P0171".to_owned()][..])
+    );
+    assert!(faults.stored.ok && faults.pending.ok && faults.permanent.ok);
+    assert_eq!(times(&log, "0100"), 2, "the second answer proves the first");
+}
+
+#[test]
+fn a_frame_that_was_short_once_does_not_make_shorter_ones_good() {
+    // The first answer loses its last byte, and the code list a byte in the middle.
+    let mut car = Simulator::new();
+    car.answer_first("0100", "7E8 06 41 00 9E 3E 80 01");
+    car.answer("03", "7E8 06 43 02 71 04 20 00");
+    let faults = read::faults(&psa(), Box::new(car)).unwrap();
+    assert!(!faults.stored.ok && faults.stored.codes.is_none());
+    assert!(faults.pending.ok);
 }

@@ -1,88 +1,42 @@
 //! The core against a simulator that is told to misbehave.
 
-use argamak::backup;
-use argamak::elm::{Elm, ElmError};
-use argamak::guard::Request;
-use argamak::ops::{self, CodeList, Config, Source, Zones};
-use argamak::profile;
-use argamak::sim::Simulator;
-use argamak::transport::{Command, Transport};
+mod common;
+
+use argamak::car::{Elm, ElmError, Request};
+use argamak::common::Source;
+use argamak::link::sim::Simulator;
+use argamak::link::{Line, Target, Transport};
+use argamak::read::{self, CodeList, Zones};
+use common::{Log, fixtures, psa, scratch, sent_after, vehicle};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zones")
-}
-
-fn config(port: Option<&str>) -> Config {
-    Config {
-        port: port.map(str::to_owned),
-        ble: None,
-        profile: profile::load("psa-aee2010").unwrap(),
-        zones_dir: Some(fixtures()),
-        definitions: None,
-    }
-}
-
 fn car(misbehave: &[(&str, &str)]) -> Simulator {
-    let mut car = Simulator::new();
-    for (command, reply) in misbehave {
-        car.answer(command, reply);
-    }
-    car
+    *common::car(misbehave)
 }
 
 fn sim(misbehave: &[(&str, &str)]) -> Box<Simulator> {
-    Box::new(car(misbehave))
-}
-
-/// The simulator posing as a serial port, to see what a real car's results say.
-struct Vehicle(Simulator);
-
-impl Transport for Vehicle {
-    fn send(&mut self, command: &Command) -> io::Result<()> {
-        self.0.send(command)
-    }
-    fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        self.0.receive(timeout)
-    }
-    fn source(&self) -> Source {
-        Source::Vehicle
-    }
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("argamak-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    common::car(misbehave)
 }
 
 fn read_zones(
-    config: &Config,
     car: Box<dyn Transport>,
     zone: Option<&str>,
     show_identity: bool,
 ) -> Result<Zones, String> {
-    let plan = ops::plan_zones(config, "bsi", zone)?;
-    ops::read_zones(config, car, plan, show_identity)
+    let config = psa();
+    let plan = read::plan_zones(&config, "bsi", zone)?;
+    read::read_zones(&config, car, plan, show_identity)
 }
 
 fn one_zone(misbehave: &[(&str, &str)], zone: &str) -> Result<Zones, String> {
-    read_zones(&config(None), sim(misbehave), Some(zone), false)
-}
-
-/// What was written after `command`.
-fn sent_after(log: &std::sync::Mutex<Vec<String>>, command: &str) -> Vec<String> {
-    let log = log.lock().unwrap();
-    let at = log.iter().position(|c| c == command).expect("command sent");
-    log[at + 1..].to_vec()
+    read_zones(sim(misbehave), Some(zone), false)
 }
 
 fn stored(misbehave: &[(&str, &str)]) -> CodeList {
-    ops::faults(&config(None), sim(misbehave)).unwrap().stored
+    read::faults(&psa(), sim(misbehave)).unwrap().stored
 }
 
 const TWO_UNITS: (&str, &str) = (
@@ -159,7 +113,7 @@ fn nothing_is_sent_after_the_adapter_loses_its_state() {
     for broken in ["LV RESET", "ERR94", "ACT ALERT", "ELM327 v1.5", "STOPPED"] {
         let car = car(&[("22A001", broken)]);
         let log = car.log();
-        let zones = read_zones(&config(None), Box::new(car), None, false);
+        let zones = read_zones(Box::new(car), None, false);
         assert!(zones.is_ok_and(|z| !z.complete) || !broken.is_empty());
         assert_eq!(sent_after(&log, "22A001"), [""; 0], "{broken}");
     }
@@ -169,7 +123,7 @@ fn nothing_is_sent_after_the_adapter_loses_its_state() {
 fn nothing_is_sent_after_a_reset_in_the_extended_session() {
     let car = car(&[("22B002", "LV RESET")]);
     let log = car.log();
-    let zones = read_zones(&config(None), Box::new(car), None, false).unwrap();
+    let zones = read_zones(Box::new(car), None, false).unwrap();
     // not even the request that closes the session
     assert_eq!(sent_after(&log, "22B002"), [""; 0]);
     assert!(zones.notes.iter().any(|n| n.contains("not confirmed")));
@@ -180,7 +134,7 @@ fn nothing_is_sent_after_a_failed_write() {
     let mut car = Simulator::new();
     car.break_write("03");
     let log = car.log();
-    let faults = ops::faults(&config(None), Box::new(car)).unwrap();
+    let faults = read::faults(&psa(), Box::new(car)).unwrap();
     assert!(!faults.stored.ok && !faults.pending.ok && !faults.permanent.ok);
     assert_eq!(sent_after(&log, "03"), [""; 0]);
 }
@@ -208,13 +162,13 @@ fn nothing_is_sent_after_a_timeout() {
 fn no_next_request_on_top_of_a_pending_one() {
     let car = car(&[("22A001", "652 03 7F 22 78")]);
     let log = car.log();
-    let zones = read_zones(&config(None), Box::new(car), None, false).unwrap();
+    let zones = read_zones(Box::new(car), None, false).unwrap();
     assert_eq!(sent_after(&log, "22A001"), [""; 0]);
     assert!(!zones.complete);
 
     let car = self::car(&[("03", "7E8 03 7F 03 78 00 00 00 00")]);
     let log = car.log();
-    let faults = ops::faults(&config(None), Box::new(car)).unwrap();
+    let faults = read::faults(&psa(), Box::new(car)).unwrap();
     assert!(!faults.pending.ok && !faults.permanent.ok);
     assert_eq!(sent_after(&log, "03"), [""; 0]);
 }
@@ -224,12 +178,18 @@ fn no_next_request_on_top_of_a_pending_one() {
 #[test]
 fn the_source_and_the_cable_note_follow_the_transport() {
     // A port in the configuration does not turn the simulator into a vehicle.
-    let labelled = config(Some("/dev/not-opened"));
-    let faults = ops::faults(&labelled, sim(&[])).unwrap();
+    let labelled = argamak::car::Config {
+        target: Target::Serial {
+            path: "/dev/not-opened".into(),
+            speed: None,
+        },
+        ..psa()
+    };
+    let faults = read::faults(&labelled, sim(&[])).unwrap();
     assert_eq!(faults.source, Source::Simulator);
     assert!(faults.notes.is_empty());
 
-    let real = ops::faults(&config(None), Box::new(Vehicle(car(&[])))).unwrap();
+    let real = read::faults(&psa(), vehicle(&[])).unwrap();
     assert_eq!(real.source, Source::Vehicle);
     assert!(real.notes.iter().any(|n| n.contains("3/8")));
 }
@@ -239,17 +199,15 @@ fn a_silent_module_is_an_error_and_suggests_the_cable_on_a_real_car() {
     let silent = [("22F080", "NO DATA"), ("22A001", "NO DATA")];
     let simulated = one_zone(&silent, "A001").err().unwrap();
     assert!(simulated.contains("did not answer") && !simulated.contains("cable"));
-    let real = Box::new(Vehicle(car(&silent)));
-    let real = read_zones(&config(None), real, Some("A001"), false)
-        .err()
-        .unwrap();
+    let real = vehicle(&silent);
+    let real = read_zones(real, Some("A001"), false).err().unwrap();
     assert!(real.contains("pins 3/8") && real.contains("not certain"));
 }
 
 #[test]
 fn a_car_on_another_protocol_is_named_as_such() {
     for reply in ["NO DATA", "UNABLE TO CONNECT", "CAN ERROR"] {
-        let outcome = ops::faults(&config(None), sim(&[("0100", reply)]));
+        let outcome = read::faults(&psa(), sim(&[("0100", reply)]));
         assert!(
             outcome.is_err_and(|e| e.contains("protocol is not supported or the ignition is off")),
             "{reply}"
@@ -263,7 +221,7 @@ fn a_car_on_another_protocol_is_named_as_such() {
 fn the_adapter_is_set_up_the_same_way_every_time() {
     let car = Simulator::new();
     let log = car.log();
-    read_zones(&config(None), Box::new(car), Some("A001"), false).unwrap();
+    read_zones(Box::new(car), Some("A001"), false).unwrap();
     let log = log.lock().unwrap();
     for command in [
         "ATD0", "ATH1", "ATSP6", "ATCAF1", "ATCFC1", "ATAT0", "ATSTFF",
@@ -276,10 +234,10 @@ fn the_adapter_is_set_up_the_same_way_every_time() {
 #[test]
 fn only_the_adapter_version_is_repeated() {
     let car = sim(&[("ATZ", "ELM327 v1.5 SN12345")]);
-    let status = ops::status(&config(None), car).unwrap();
+    let status = read::status(&psa(), car).unwrap();
     assert_eq!(status.adapter, "ELM327 v1.5");
     for banner in ["hello", "ELM327 vSECRET", "ELM327 v1.5SECRET"] {
-        let outcome = ops::status(&config(None), sim(&[("ATZ", banner)]));
+        let outcome = read::status(&psa(), sim(&[("ATZ", banner)]));
         assert!(
             outcome.is_err_and(|e| e.contains("adapter did not answer") && !e.contains("SECRET")),
             "{banner}"
@@ -297,7 +255,7 @@ fn an_adapter_that_refuses_a_setting_is_an_error() {
 
 #[test]
 fn voltage_may_have_a_space_before_the_unit() {
-    let status = ops::status(&config(None), sim(&[("ATRV", "12.6 V")])).unwrap();
+    let status = read::status(&psa(), sim(&[("ATRV", "12.6 V")])).unwrap();
     assert_eq!(status.voltage, Some(12.6));
 }
 
@@ -308,7 +266,7 @@ fn the_extended_session_is_opened_only_after_a_refusal() {
     for (zone, expected) in [("A001", "default"), ("B001", "extended")] {
         let car = Simulator::new();
         let log = car.log();
-        let zones = read_zones(&config(None), Box::new(car), Some(zone), false).unwrap();
+        let zones = read_zones(Box::new(car), Some(zone), false).unwrap();
         assert!(zones.zones[0].ok, "{zone}");
         assert_eq!(zones.zones[0].session, Some(expected));
         let log = log.lock().unwrap();
@@ -325,7 +283,7 @@ fn the_extended_session_is_opened_again_after_a_long_gap() {
     let mut car = Simulator::new();
     car.slow("22B004", Duration::from_millis(4100));
     let log = car.log();
-    read_zones(&config(None), Box::new(car), None, false).unwrap();
+    read_zones(Box::new(car), None, false).unwrap();
     let log = log.lock().unwrap();
     let opened: Vec<usize> = (0..log.len()).filter(|i| log[*i] == "1003").collect();
     assert_eq!(opened.len(), 2, "{log:?}");
@@ -340,7 +298,7 @@ fn an_unconfirmed_session_change_is_reported() {
     // No answer to opening it: the state is unknown, so nothing else is read.
     let car = car(&[("1003", "NO DATA")]);
     let log = car.log();
-    let zones = read_zones(&config(None), Box::new(car), None, false).unwrap();
+    let zones = read_zones(Box::new(car), None, false).unwrap();
     assert!(zones.notes.iter().any(|n| n.contains("not known")));
     assert_eq!(sent_after(&log, "1003"), [""; 0]);
 
@@ -389,7 +347,7 @@ fn reading_stops_after_five_silences_in_a_row() {
     let silent = ["22A002", "22A003", "22A004", "22A005", "22B001"].map(|c| (c, "NO DATA"));
     let car = car(&silent);
     let log = car.log();
-    let zones = read_zones(&config(None), Box::new(car), None, false).unwrap();
+    let zones = read_zones(Box::new(car), None, false).unwrap();
     assert!(!zones.complete);
     assert!(zones.zones[0].ok);
     let skipped = zones.zones.iter().find(|z| z.zone == "B002").unwrap();
@@ -403,7 +361,7 @@ fn reading_stops_after_five_silences_in_a_row() {
 fn live_values_report_unsupported_and_failed_apart() {
     let car = sim(&[("010C", "7E8 03 41 0C 1A 00 00 00 00"), ("0105", "NO DATA")]);
     let names = ["rpm", "coolant_temp", "maf", "control_module_voltage"].map(String::from);
-    let live = ops::live(&config(None), car, &names, 3).unwrap();
+    let live = read::live(&psa(), car, &names, 3).unwrap();
     let states: Vec<_> = live.readings.iter().map(|r| (r.name, r.state)).collect();
     assert_eq!(
         states,
@@ -433,7 +391,7 @@ fn live_values_of_two_units_are_never_mixed() {
             "7E9 04 41 0C 1F 40 00 00 00\r7E8 04 41 0C 0F A0 00 00 00",
         ),
     ]);
-    let live = ops::live(&config(None), car, &["rpm".to_owned()], 4).unwrap();
+    let live = read::live(&psa(), car, &["rpm".to_owned()], 4).unwrap();
     let rpm = &live.readings[0];
     assert_eq!(rpm.control_unit.as_deref(), Some("7E8"));
     assert_eq!(
@@ -454,13 +412,13 @@ fn a_wider_range_stated_by_the_car_is_applied() {
         ("010B", "7E8 03 41 0B 7F 00 00 00 00"),
     ];
     let names = ["intake_map".to_owned()];
-    let live = ops::live(&config(None), sim(&ranges), &names, 1).unwrap();
+    let live = read::live(&psa(), sim(&ranges), &names, 1).unwrap();
     assert_eq!(live.readings[0].mean, Some(383.49));
 
     // Supported but unreadable: the value cannot be trusted.
     let mut unread = car(&ranges);
     unread.answer("014F", "NO DATA");
-    let live = ops::live(&config(None), Box::new(unread), &names, 1).unwrap();
+    let live = read::live(&psa(), Box::new(unread), &names, 1).unwrap();
     assert_eq!(live.readings[0].state, "error");
     assert_eq!(live.readings[0].mean, None);
 }
@@ -470,7 +428,7 @@ fn arguments_are_checked_before_anything_is_sent() {
     let car = Simulator::new();
     let log = car.log();
     let names = ["rpm\rATZ".to_owned()];
-    assert!(ops::live(&config(None), Box::new(car), &names, 1).is_err());
+    assert!(read::live(&psa(), Box::new(car), &names, 1).is_err());
     assert!(log.lock().unwrap().is_empty());
 }
 
@@ -478,12 +436,12 @@ fn arguments_are_checked_before_anything_is_sent() {
 
 #[test]
 fn identity_data_does_not_appear_unless_asked_for() {
-    let zones = read_zones(&config(None), sim(&[]), None, false).unwrap();
+    let zones = read_zones(sim(&[]), None, false).unwrap();
     let json = serde_json::to_string(&zones).unwrap();
     for secret in ["TEST000", "54 45 53 54", "SIMSN", "53 49 4D 53 4E"] {
         assert!(!json.contains(secret), "{secret}");
     }
-    let shown = read_zones(&config(None), sim(&[]), Some("F190"), true).unwrap();
+    let shown = read_zones(sim(&[]), Some("F190"), true).unwrap();
     let json = serde_json::to_string(&shown).unwrap();
     assert!(json.contains("TEST0000000000001"));
 }
@@ -500,7 +458,7 @@ fn identity_found_in_the_data_is_hidden_and_not_saved() {
     assert!(zones.zones[0].masked && zones.zones[0].raw.is_none());
 
     let dir = scratch("vin");
-    let written = backup::save(&config(None), sim(&[VIN_IN_A_BLOCK]), "bsi", &dir).unwrap();
+    let written = read::save_backup(&psa(), sim(&[VIN_IN_A_BLOCK]), "bsi", &dir).unwrap();
     let text = std::fs::read_to_string(&written.file).unwrap();
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
     let saved = file["zones"].as_array().unwrap();
@@ -520,7 +478,7 @@ fn backup_is_private_skips_identity_and_diff_shows_the_change() {
         std::fs::create_dir(&dir).unwrap();
         let car = car(misbehave);
         let log = car.log();
-        let written = backup::save(&config(None), Box::new(car), "bsi", &dir).unwrap();
+        let written = read::save_backup(&psa(), Box::new(car), "bsi", &dir).unwrap();
         let log = log.lock().unwrap();
         assert!(!log.iter().any(|c| c == "22F190" || c == "22F18C"));
         written
@@ -540,7 +498,7 @@ fn backup_is_private_skips_identity_and_diff_shows_the_change() {
     assert!(!text.contains("TEST000") && !text.contains("54 45 53 54"));
     assert_eq!(std::fs::read_dir(dir.join("a")).unwrap().count(), 1);
 
-    let diff = backup::diff(&first.file, &second.file, Some(&fixtures())).unwrap();
+    let diff = read::diff(&first.file, &second.file, Some(&fixtures())).unwrap();
     assert_eq!(diff.source, "simulator");
     assert_eq!(diff.changes.len(), 1);
     let change = &diff.changes[0];
@@ -551,7 +509,7 @@ fn backup_is_private_skips_identity_and_diff_shows_the_change() {
     assert_eq!(unread, ["A003", "B003", "B004"]);
     assert_eq!(diff.never_saved, ["F18C", "F190"]);
 
-    let raw_only = backup::diff(&first.file, &second.file, None).unwrap();
+    let raw_only = read::diff(&first.file, &second.file, None).unwrap();
     assert!(raw_only.changes[0].fields.is_empty() && !raw_only.notes.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -600,7 +558,7 @@ fn diff_masks_names_data_and_errors_without_definitions() {
     for (first, second, secret) in cases {
         let first = edited(&dir, "a.json", &first);
         let second = edited(&dir, "b.json", &second);
-        let diff = backup::diff(&first, &second, None).unwrap();
+        let diff = read::diff(&first, &second, None).unwrap();
         let json = serde_json::to_string(&diff).unwrap();
         assert!(!json.contains(secret), "{json}");
     }
@@ -627,12 +585,12 @@ fn damaged_backups_are_refused_without_quoting_them() {
         zone("A001", "\"01\"", "null").replace("\"x\"", "7777777"),
     ] {
         let file = edited(&dir, "a.json", &zones);
-        let error = backup::diff(&file, &file, None).err().expect(&zones);
+        let error = read::diff(&file, &file, None).err().expect(&zones);
         assert!(!error.contains("7777777"), "{error}");
     }
     let large = dir.join("large.json");
     std::fs::write(&large, " ".repeat(5 * 1024 * 1024)).unwrap();
-    assert!(backup::diff(&large, &large, None).is_err_and(|e| e.contains("large")));
+    assert!(read::diff(&large, &large, None).is_err_and(|e| e.contains("large")));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -645,7 +603,7 @@ fn a_silent_module_leaves_no_backup() {
     ] {
         car.answer(&format!("22{did}"), "NO DATA");
     }
-    assert!(backup::save(&config(None), car, "bsi", &dir).is_err());
+    assert!(read::save_backup(&psa(), car, "bsi", &dir).is_err());
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -653,7 +611,7 @@ fn a_silent_module_leaves_no_backup() {
 /// Answers the `nth` time `command` is written with silence.
 struct SilentOn {
     car: Simulator,
-    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    log: Log,
     command: &'static str,
     nth: usize,
     done: bool,
@@ -673,8 +631,8 @@ impl SilentOn {
 }
 
 impl Transport for SilentOn {
-    fn send(&mut self, command: &Command) -> io::Result<()> {
-        self.car.send(command)
+    fn send(&mut self, line: &Line) -> io::Result<()> {
+        self.car.send(line)
     }
     fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
         let now = {
@@ -700,7 +658,7 @@ fn nothing_is_sent_when_the_session_cannot_be_renewed() {
     car.slow("22B004", Duration::from_millis(4100));
     let log = car.log();
     let car = SilentOn::new(car, "1003", 2);
-    let zones = read_zones(&config(None), car, None, false).unwrap();
+    let zones = read_zones(car, None, false).unwrap();
     let log = log.lock().unwrap();
     assert_eq!(log.last().map(String::as_str), Some("1003"), "{log:?}");
     assert!(zones.notes.iter().any(|n| n.contains("not confirmed")));
@@ -711,8 +669,8 @@ fn nothing_is_sent_when_the_session_cannot_be_renewed() {
 #[test]
 fn every_list_is_judged_by_every_unit_heard_in_any_of_them() {
     let both = "7E8 02 43 00 00 00 00 00 00\r7E9 02 43 00 00 00 00 00 00";
-    let faults = ops::faults(
-        &config(None),
+    let faults = read::faults(
+        &psa(),
         sim(&[("03", both), ("07", "7E8 02 47 00 00 00 00 00 00")]),
     )
     .unwrap();
@@ -724,11 +682,11 @@ fn every_list_is_judged_by_every_unit_heard_in_any_of_them() {
         "07",
         "7E8 02 47 00 00 00 00 00 00\r7E9 02 47 00 00 00 00 00 00",
     )];
-    let faults = ops::faults(&config(None), sim(&later)).unwrap();
+    let faults = read::faults(&psa(), sim(&later)).unwrap();
     assert!(!faults.stored.ok && faults.stored.reason.unwrap().contains("7E9"));
     // ... even when that later reply is unusable as a whole.
     let lost = [("07", "7E9 02 47 00 00 00 00 00 00\rBUFFER FULL")];
-    let faults = ops::faults(&config(None), sim(&lost)).unwrap();
+    let faults = read::faults(&psa(), sim(&lost)).unwrap();
     assert!(!faults.stored.ok);
 }
 
@@ -744,12 +702,12 @@ fn pending_survives_whatever_else_arrived() {
         let reply = format!("652 03 7F 22 78\r{rest}");
         let car = car(&[("22A001", &reply)]);
         let log = car.log();
-        let _ = read_zones(&config(None), Box::new(car), None, false);
+        let _ = read_zones(Box::new(car), None, false);
         assert_eq!(sent_after(&log, "22A001"), [""; 0], "{rest}");
     }
     let car = car(&[("03", "7E8 03 7F 03 78 00 00 00 00\rBUFFER FULL")]);
     let log = car.log();
-    let _ = ops::faults(&config(None), Box::new(car));
+    let _ = read::faults(&psa(), Box::new(car));
     assert_eq!(sent_after(&log, "03"), [""; 0]);
 }
 
@@ -759,13 +717,13 @@ fn unexpected_data_after_the_prompt_ends_the_connection() {
         let reply = format!("652 04 62 A0 01 01\r\r>{stray}");
         let car = car(&[("22A001", &reply)]);
         let log = car.log();
-        let zones = read_zones(&config(None), Box::new(car), None, false).unwrap();
+        let zones = read_zones(Box::new(car), None, false).unwrap();
         assert!(zones.zones[0].ok && !zones.complete, "{stray}");
         assert_eq!(sent_after(&log, "22A001"), [""; 0], "{stray}");
     }
     // Blank space and a bare second prompt are harmless.
     let reply = "652 04 62 A0 01 01\r\r>\r\n >";
-    let zones = read_zones(&config(None), sim(&[("22A001", reply)]), None, false).unwrap();
+    let zones = read_zones(sim(&[("22A001", reply)]), None, false).unwrap();
     assert!(zones.zones[1].ok);
 }
 
@@ -785,7 +743,7 @@ fn diff_never_prints_the_name_of_a_masked_zone() {
         };
         let first = edited(&dir, "a.json", &zone("53 4E 30 31"));
         let second = edited(&dir, "b.json", &zone("53 4E 30 32"));
-        let diff = backup::diff(&first, &second, None).unwrap();
+        let diff = read::diff(&first, &second, None).unwrap();
         let json = serde_json::to_string(&diff).unwrap();
         assert!(!json.contains("53 4E") && !json.contains(name), "{json}");
         assert_eq!(diff.changes[0].zone, "A006");
@@ -803,24 +761,26 @@ fn a_failed_return_to_the_default_session_makes_the_result_incomplete() {
     // refusal after that silence is asked twice.
     let unidentified = car(&[("1001", "NO DATA"), ("22F080", "NO DATA")]);
     let car = SilentOn::new(unidentified, "22B001", 3);
-    let named = Config {
+    let named = argamak::car::Config {
         definitions: Some("BSI2010".into()),
-        ..config(None)
+        ..psa()
     };
-    let error = read_zones(&named, car, Some("B001"), false).err().unwrap();
+    let error = common::read_zones(&named, car, "bsi", Some("B001"))
+        .err()
+        .unwrap();
     assert!(error.contains("default session"), "{error}");
 
     // A backup with nothing in it keeps the warning too.
     let mut refusing = car_with_every_zone_refused();
     refusing.answer("1001", "NO DATA");
     let dir = scratch("cleanup");
-    let error = backup::save(&config(None), Box::new(refusing), "bsi", &dir)
+    let error = read::save_backup(&psa(), Box::new(refusing), "bsi", &dir)
         .err()
         .unwrap();
     assert!(error.contains("default session"), "{error}");
 
     let car = sim(&[("1001", "NO DATA")]);
-    let written = backup::save(&config(None), car, "bsi", &dir).unwrap();
+    let written = read::save_backup(&psa(), car, "bsi", &dir).unwrap();
     assert_eq!(serde_json::to_value(&written).unwrap()["complete"], false);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -844,7 +804,7 @@ fn a_unit_that_never_listed_a_value_is_not_believed() {
             "7E8 03 41 0B 10 00 00 00 00\r7E9 03 41 0B 64 00 00 00 00",
         ),
     ]);
-    let live = ops::live(&config(None), car, &["intake_map".to_owned()], 2).unwrap();
+    let live = read::live(&psa(), car, &["intake_map".to_owned()], 2).unwrap();
     assert_eq!(live.readings[0].control_unit.as_deref(), Some("7E9"));
     assert_eq!(live.readings[0].mean, Some(100.0));
 }
@@ -854,7 +814,7 @@ fn renewed_between(slow: &str, next: &str) {
     let mut car = Simulator::new();
     car.slow(slow, Duration::from_millis(4100));
     let log = car.log();
-    read_zones(&config(None), Box::new(car), None, false).unwrap();
+    read_zones(Box::new(car), None, false).unwrap();
     let log = log.lock().unwrap();
     let again = log.windows(3).any(|w| w == [slow, "1003", next]);
     assert!(again, "{slow}: {log:?}");

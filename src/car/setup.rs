@@ -1,0 +1,181 @@
+//! Brings an adapter into a known state: a reset, its name, and the settings the parser relies on.
+
+use super::command::{AtCommand, Command};
+use super::elm::{Elm, TIMEOUTS, connection};
+use super::error::{ElmError, failure_line};
+use super::frames::lines;
+use crate::link::Transport;
+use std::time::Instant;
+
+/// The name an adapter may be shown with. Everything else it says at reset,
+/// which could be anything, is dropped.
+fn adapter_name(line: &str) -> Option<String> {
+    let version = line.split_once("ELM327 v")?.1.split_whitespace().next()?;
+    let digits =
+        |part: &str| (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+    let number = version.strip_suffix(|c: char| c.is_ascii_lowercase());
+    let (major, minor) = number.unwrap_or(version).split_once('.')?;
+    (digits(major) && digits(minor)).then(|| format!("ELM327 v{version}"))
+}
+
+/// The adapter's name from its answer to a reset, or why there is none.
+fn identified(reply: &str) -> Result<String, ElmError> {
+    if let Some(name) = lines(reply).find_map(adapter_name) {
+        return Ok(name);
+    }
+    // A wrong serial speed gives bytes that no adapter prints.
+    let readable = reply
+        .chars()
+        .all(|c| c.is_ascii_graphic() || c.is_ascii_whitespace());
+    let another_name = lines(reply)
+        .any(|line| line != "ATZ" && !line.contains("ELM327") && failure_line(line).is_none());
+    Err(match readable && another_name {
+        true => ElmError::NotElm327,
+        false => ElmError::Garbled,
+    })
+}
+
+impl<T: Transport + ?Sized> Elm<T> {
+    /// Resets the adapter, sets the reply format the parser expects and selects
+    /// the one protocol. Returns the adapter's own name.
+    pub fn start(transport: Box<T>) -> Result<(Elm<T>, String), ElmError> {
+        Elm::new(transport, TIMEOUTS).set_up()
+    }
+
+    fn set_up(mut self) -> Result<(Elm<T>, String), ElmError> {
+        let name = self.reset_twice()?;
+        for command in [
+            AtCommand::EchoOff,
+            AtCommand::LinefeedsOff,
+            AtCommand::SpacesOn,
+            AtCommand::HeadersOn,
+            AtCommand::LengthDigitOff,
+            AtCommand::AutoFormatOn,
+            AtCommand::AutoFlowControlOn,
+            AtCommand::ProtocolCan500,
+        ] {
+            self.configure(command)?;
+        }
+        Ok((self, name))
+    }
+
+    fn reset(&mut self) -> Result<String, ElmError> {
+        let text = self.exchange(&Command::Adapter(AtCommand::Reset), self.timeouts.reset)?;
+        identified(&text)
+    }
+
+    /// The first reset can be lost, or be answered by what the adapter was still
+    /// doing, so a second one is tried after the line has gone quiet.
+    fn reset_twice(&mut self) -> Result<String, ElmError> {
+        let outcome = match self.reset() {
+            Err(ElmError::Garbled | ElmError::NotElm327 | ElmError::Timeout) => {
+                self.settle()?;
+                self.reset()
+            }
+            first => first,
+        };
+        outcome.map_err(|e| match e {
+            ElmError::Garbled | ElmError::Timeout => ElmError::NoAdapter,
+            other => other,
+        })
+    }
+
+    /// Drops what still arrives, so that a late answer is not taken for the
+    /// answer to the next reset.
+    fn settle(&mut self) -> Result<(), ElmError> {
+        let started = Instant::now();
+        while started.elapsed() < self.timeouts.reset {
+            let late = self.transport.receive(self.timeouts.quiet);
+            if late.map_err(connection)?.is_none() {
+                break;
+            }
+        }
+        // Only resets were sent so far, and a reset restores a known state.
+        self.dead = false;
+        self.leftover.clear();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::Source;
+    use crate::link::Line;
+    use std::collections::VecDeque;
+    use std::io;
+    use std::time::Duration;
+
+    /// An adapter that answers each command with the next list of pieces, each
+    /// after its delay.
+    struct Scripted {
+        answers: VecDeque<Vec<(u64, &'static str)>>,
+        coming: VecDeque<(u64, &'static str)>,
+    }
+
+    impl Transport for Scripted {
+        fn send(&mut self, _: &Line) -> io::Result<()> {
+            let answer = self.answers.pop_front();
+            self.coming
+                .extend(answer.unwrap_or_else(|| vec![(0, "OK\r\r>")]));
+            Ok(())
+        }
+        fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+            let Some((delay, text)) = self.coming.front_mut() else {
+                std::thread::sleep(timeout);
+                return Ok(None);
+            };
+            let wait = Duration::from_millis(*delay);
+            if wait > timeout {
+                std::thread::sleep(timeout);
+                *delay -= timeout.as_millis() as u64;
+                return Ok(None);
+            }
+            std::thread::sleep(wait);
+            let chunk = text.as_bytes().to_vec();
+            self.coming.pop_front();
+            Ok(Some(chunk))
+        }
+        fn source(&self) -> Source {
+            Source::Vehicle
+        }
+    }
+
+    fn set_up(answers: Vec<Vec<(u64, &'static str)>>) -> Result<String, ElmError> {
+        let adapter = Scripted {
+            answers: answers.into(),
+            coming: VecDeque::new(),
+        };
+        let mut timeouts = TIMEOUTS;
+        timeouts.reset = Duration::from_millis(200);
+        timeouts.quiet = Duration::from_millis(100);
+        let elm = Elm::new(Box::new(adapter), timeouts);
+        elm.set_up().map(|(_, name)| name)
+    }
+
+    const BANNER: (u64, &str) = (0, "ELM327 v1.5\r\r>");
+
+    #[test]
+    fn one_lost_reset_is_sent_again() {
+        let name = set_up(vec![vec![], vec![BANNER]]);
+        assert_eq!(name.as_deref(), Ok("ELM327 v1.5"));
+    }
+
+    #[test]
+    fn a_stale_reply_and_a_late_banner_do_not_spoil_the_reset() {
+        let late = vec![(0, "NO DATA\r\r>"), (30, "ELM327 v1.5\r\r>")];
+        let name = set_up(vec![late, vec![BANNER]]);
+        assert_eq!(name.as_deref(), Ok("ELM327 v1.5"));
+    }
+
+    #[test]
+    fn a_mute_adapter_hints_at_the_serial_speed() {
+        for answers in [vec![vec![], vec![]], vec![vec![(0, "\u{fffd}x\r>")]; 2]] {
+            let error = set_up(answers).unwrap_err().to_string();
+            assert!(
+                error.contains("speed") && error.contains("115200"),
+                "{error}"
+            );
+        }
+    }
+}

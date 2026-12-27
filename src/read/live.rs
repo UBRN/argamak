@@ -1,0 +1,320 @@
+//! Live values, sampled several times.
+
+use super::Stop;
+use super::standard::{ENGINE_SILENT, Obd};
+use crate::car::{self, Config, ENGINE, ElmError, GIVE_UP_AFTER, Request, SENSORS, Sensor, start};
+use crate::common::Source;
+use crate::knowledge::CanId;
+use crate::link::Transport;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const MAX_SAMPLES: u32 = 100;
+
+#[derive(Serialize)]
+pub struct Reading {
+    pub name: &'static str,
+    pub unit: &'static str,
+    /// "ok", "unsupported" or "error".
+    pub state: &'static str,
+    /// The control unit the numbers come from.
+    pub control_unit: Option<String>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub mean: Option<f64>,
+    pub count: u32,
+    pub failed: u32,
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Live {
+    pub source: Source,
+    pub profile: String,
+    pub samples: u32,
+    pub readings: Vec<Reading>,
+    pub notes: Vec<String>,
+}
+
+pub fn sensor_names() -> Vec<&'static str> {
+    SENSORS.iter().map(|s| s.name).collect()
+}
+
+/// Checks what a client asked for, before anything is opened. An empty list of
+/// names means all sensors.
+pub fn plan_live(names: &[String], samples: u32) -> Result<Vec<&'static Sensor>, String> {
+    if !(1..=MAX_SAMPLES).contains(&samples) {
+        return Err(format!("samples must be between 1 and {MAX_SAMPLES}"));
+    }
+    if names.is_empty() {
+        return Ok(SENSORS.iter().collect());
+    }
+    let mut found: Vec<&'static Sensor> = Vec::new();
+    for name in names {
+        let sensor = car::sensor(name)
+            .ok_or_else(|| format!("unknown sensor; choose from: {}", sensor_names().join(", ")))?;
+        if !found.iter().any(|s| s.pid == sensor.pid) {
+            found.push(sensor);
+        }
+    }
+    Ok(found)
+}
+
+fn round(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// One sensor while it is being sampled.
+struct Sampling {
+    sensor: &'static Sensor,
+    state: &'static str,
+    /// The units that listed this value: only their answers are used.
+    units: BTreeSet<CanId>,
+    /// Units that answered without having listed it.
+    unlisted: BTreeSet<CanId>,
+    /// Per unit: the wider range its values must be read with, 0 for none.
+    ranges: BTreeMap<CanId, Result<u8, String>>,
+    values: BTreeMap<CanId, Vec<f64>>,
+    errors: BTreeMap<CanId, String>,
+    reason: Option<String>,
+    /// Why sampling ended before the last reading.
+    ended: Option<String>,
+}
+
+impl Sampling {
+    fn prepare(obd: &mut Obd, sensor: &'static Sensor) -> Sampling {
+        let mut sampling = Sampling {
+            sensor,
+            state: "ok",
+            units: BTreeSet::new(),
+            unlisted: BTreeSet::new(),
+            ranges: BTreeMap::new(),
+            values: BTreeMap::new(),
+            errors: BTreeMap::new(),
+            reason: None,
+            ended: None,
+        };
+        match obd.supporting(sensor.pid) {
+            Ok(units) if units.is_empty() => {
+                sampling.state = "unsupported";
+                sampling.reason = Some("the car does not offer this value".into());
+            }
+            Ok(units) => {
+                sampling.units = units;
+                sampling.read_ranges(obd);
+            }
+            Err(reason) => {
+                sampling.state = "error";
+                sampling.reason = Some(reason);
+            }
+        }
+        sampling
+    }
+
+    fn read_ranges(&mut self, obd: &mut Obd) {
+        let Some((pid, length, byte)) = self.sensor.range_parameter() else {
+            return;
+        };
+        let units = match obd.supporting(pid) {
+            Ok(units) => units,
+            Err(reason) => {
+                self.state = "error";
+                self.reason = Some(format!("its scaling is unknown: {reason}"));
+                return;
+            }
+        };
+        if units.is_empty() {
+            return;
+        }
+        let answers = obd.elm.request(&Request::current_data(pid));
+        for id in units {
+            let range = match answers.as_ref().map(|a| a.get(&id)) {
+                Ok(Some(Ok(message))) if message.len() == 2 + length => Ok(message[2 + byte]),
+                _ => Err("its scaling could not be read".to_owned()),
+            };
+            self.ranges.insert(id, range);
+        }
+    }
+
+    /// One reading. `None` when nothing was asked, otherwise whether the car
+    /// answered at all.
+    fn sample(&mut self, config: &Config, obd: &mut Obd) -> Option<bool> {
+        if self.state != "ok" {
+            return None;
+        }
+        let answers = match obd.elm.request(&Request::current_data(self.sensor.pid)) {
+            Ok(answers) => answers,
+            Err(e) => {
+                self.reason = Some(config.explain(obd.elm.source(), &e));
+                return Some(e != ElmError::NoData);
+            }
+        };
+        for (id, answer) in answers {
+            if !self.units.contains(&id) {
+                self.unlisted.insert(id);
+                continue;
+            }
+            let value = self
+                .ranges
+                .get(&id)
+                .cloned()
+                .unwrap_or(Ok(0))
+                .and_then(|range| {
+                    answer
+                        .and_then(|m| self.sensor.decode(m.get(2..).unwrap_or_default(), range))
+                        .map_err(|e| e.to_string())
+                });
+            match value {
+                Ok(value) => self.values.entry(id).or_default().push(value),
+                Err(e) => {
+                    self.errors.insert(id, e);
+                }
+            }
+        }
+        Some(true)
+    }
+
+    /// The numbers of one unit only: the engine unit's if it gave any.
+    fn finish(mut self, samples: u32, notes: &mut Vec<String>) -> Reading {
+        let chosen = match self.values.contains_key(&ENGINE) {
+            true => Some(ENGINE),
+            false => self.values.keys().next().copied(),
+        };
+        if let Some(id) = chosen
+            && self.values.len() > 1
+        {
+            notes.push(format!(
+                "{}: {} control units answered; the values are those of {}",
+                self.sensor.name,
+                self.values.len(),
+                id
+            ));
+        }
+        for id in &self.unlisted {
+            notes.push(format!(
+                "{}: control unit {} answered without listing this value; not used",
+                self.sensor.name, id
+            ));
+        }
+        if chosen != Some(ENGINE) && self.units.contains(&ENGINE) {
+            let why = self.errors.get(&ENGINE).map_or("no answer", String::as_str);
+            notes.push(format!(
+                "{}: the engine unit 7E8 gave no value: {why}",
+                self.sensor.name
+            ));
+        }
+        let values = chosen
+            .and_then(|id| self.values.remove(&id))
+            .unwrap_or_default();
+        let count = values.len() as u32;
+        if self.state == "ok" && count == 0 {
+            self.state = "error";
+        }
+        let failed = match self.state {
+            "ok" => samples - count,
+            "error" => samples,
+            _ => 0,
+        };
+        if failed > 0 {
+            let of_unit = self.errors.remove(&chosen.unwrap_or(ENGINE));
+            let reason = self
+                .ended
+                .take()
+                .or(of_unit)
+                .or(self.reason)
+                .or_else(|| self.errors.pop_first().map(|(_, error)| error));
+            self.reason = reason.or_else(|| Some("the control unit did not answer".into()));
+        }
+        Reading {
+            name: self.sensor.name,
+            unit: self.sensor.unit,
+            state: self.state,
+            control_unit: chosen.map(|id| id.to_string()),
+            min: values.iter().copied().reduce(f64::min).map(round),
+            max: values.iter().copied().reduce(f64::max).map(round),
+            mean: (count > 0).then(|| round(values.iter().sum::<f64>() / f64::from(count))),
+            count,
+            failed,
+            reason: self.reason.filter(|_| failed > 0 || self.state != "ok"),
+        }
+    }
+}
+
+/// Reads until every sample is taken, the car stops answering, or `stop` gives
+/// a reason. Returns that reason, if it ended early.
+fn take_samples(
+    config: &Config,
+    obd: &mut Obd,
+    sampling: &mut [Sampling],
+    samples: u32,
+    stop: Option<&Stop>,
+) -> Option<String> {
+    let mut silent = 0;
+    for _ in 0..samples {
+        for one in sampling.iter_mut() {
+            if let Some(reason) = stop.and_then(|stop| stop()) {
+                return Some(reason.into());
+            }
+            match one.sample(config, obd) {
+                Some(true) => silent = 0,
+                Some(false) => silent += 1,
+                None => {}
+            }
+            if silent >= GIVE_UP_AFTER {
+                return Some(format!(
+                    "the car stopped answering: {GIVE_UP_AFTER} requests in a row got no answer"
+                ));
+            }
+        }
+    }
+    None
+}
+
+pub fn live(
+    config: &Config,
+    transport: Box<dyn Transport>,
+    names: &[String],
+    samples: u32,
+) -> Result<Live, String> {
+    live_until(config, transport, names, samples, None)
+}
+
+/// [`live`] that `stop` can end early.
+pub fn live_until(
+    config: &Config,
+    transport: Box<dyn Transport>,
+    names: &[String],
+    samples: u32,
+    stop: Option<Stop>,
+) -> Result<Live, String> {
+    let sensors = plan_live(names, samples)?;
+    let (elm, _) = start(transport)?;
+    let source = elm.source();
+    let mut obd = Obd::connect(config, elm)?;
+    let mut sampling: Vec<Sampling> = sensors
+        .into_iter()
+        .map(|sensor| Sampling::prepare(&mut obd, sensor))
+        .collect();
+    let ended = take_samples(config, &mut obd, &mut sampling, samples, stop.as_ref());
+    let mut notes = config.notes(source);
+    if obd.engine_is_silent() {
+        notes.push(ENGINE_SILENT.into());
+    }
+    if let Some(reason) = ended {
+        notes.push(format!("sampling ended early: {reason}"));
+        for one in &mut sampling {
+            one.ended = Some(reason.clone());
+        }
+    }
+    let readings = sampling
+        .into_iter()
+        .map(|one| one.finish(samples, &mut notes))
+        .collect();
+    Ok(Live {
+        source,
+        profile: config.profile.id.clone(),
+        samples,
+        readings,
+        notes,
+    })
+}

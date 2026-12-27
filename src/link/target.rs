@@ -1,0 +1,73 @@
+//! What a program is connected to, chosen by the person who starts it. A new kind of link is a new
+//! file and one more case here.
+
+use super::sim::Simulator;
+use super::{ChangeTransport, Transport, ble, serial::Serial};
+use crate::common::Source;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug)]
+pub enum Target {
+    Simulator {
+        /// Where the simulated car keeps changed settings. Without it they last as long as the
+        /// connection.
+        memory: Option<PathBuf>,
+    },
+    Serial {
+        path: String,
+        /// Bits per second; the usual one when the person named none.
+        speed: Option<u32>,
+    },
+    /// The name of a Bluetooth LE adapter.
+    Ble { name: String },
+}
+
+impl Target {
+    /// What results will say. A result itself takes its source from the open link.
+    pub fn source(&self) -> Source {
+        match self {
+            Target::Simulator { .. } => Source::Simulator,
+            Target::Serial { .. } | Target::Ble { .. } => Source::Vehicle,
+        }
+    }
+
+    /// The adapter that was named: a port, or "ble:" and a name.
+    pub fn adapter(&self) -> Option<String> {
+        match self {
+            Target::Simulator { .. } => None,
+            Target::Serial { path, .. } => Some(path.clone()),
+            Target::Ble { name } => Some(format!("ble:{name}")),
+        }
+    }
+
+    pub fn open(&self) -> Result<Box<dyn Transport>, String> {
+        match self {
+            Target::Simulator { memory } => Ok(Box::new(Simulator::with_memory(memory.clone())?)),
+            Target::Serial { path, speed } => match Serial::open(path, *speed) {
+                Ok(serial) => Ok(Box::new(serial)),
+                Err(e) => Err(format!(
+                    "cannot open {path}: {e}. Is the adapter plugged in, and is no other program \
+                     using it?"
+                )),
+            },
+            Target::Ble { name } => Ok(Box::new(ble::open(name)?)),
+        }
+    }
+
+    /// Opens a link that takes changes. A real adapter is refused before anything is opened.
+    /// The simulated car is parked with its engine off, as a person would leave it for this.
+    pub fn open_for_change(&self) -> Result<Box<dyn ChangeTransport>, String> {
+        match self {
+            Target::Simulator { memory } => {
+                let car = Simulator::with_memory(memory.clone())?;
+                Ok(Box::new(car.parked()))
+            }
+            Target::Serial { .. } | Target::Ble { .. } => Err(format!(
+                "settings can be changed in the simulator only, not through {}. This version of \
+                 argamak has no way to change a real car, and no option opens one. Nothing was \
+                 opened or sent. Leave out --port and --ble to try it on the simulator",
+                self.adapter().unwrap_or_default()
+            )),
+        }
+    }
+}

@@ -1,0 +1,229 @@
+//! What each tool does. The arguments are checked in full before anything is opened, and a call that
+//! the client gave up sends nothing more.
+
+use super::signals;
+use crate::car::Config;
+use crate::common::{Source, parse_zone_id};
+use crate::link::{Line, Transport};
+use crate::read::{self, Limit, Stop};
+use rmcp::ErrorData;
+use rmcp::model::JsonObject;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::io;
+use std::time::{Duration, Instant};
+
+/// Clients give up on a call after a minute or so. A long read ends before that
+/// and returns what it has.
+const TIME_LIMIT: Duration = Duration::from_secs(45);
+
+/// Clients cut results of about 50,000 characters. This much of one is for
+/// zones; the rest is for what surrounds them.
+const ZONE_CHARACTERS: usize = 40_000;
+
+/// Ends a long read on a signal, or when its time is used up.
+fn stop_in_time() -> Stop {
+    let until = Instant::now() + TIME_LIMIT;
+    Box::new(move || match () {
+        () if signals::received() => Some("the server is shutting down"),
+        () if Instant::now() >= until => Some("the time for one call is used up"),
+        () => None,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoArguments {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveArguments {
+    #[serde(default)]
+    sensors: Vec<String>,
+    samples: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneArguments {
+    module: String,
+    zone: Option<String>,
+    from: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaultArguments {
+    module: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleArguments {
+    module: String,
+}
+
+/// Reads the arguments. A client's values are never repeated in the error.
+fn parse<T: DeserializeOwned>(arguments: Option<JsonObject>) -> Result<T, ErrorData> {
+    let arguments = arguments.unwrap_or_default();
+    let invalid = || ErrorData::invalid_params("invalid arguments; see the tool's schema", None);
+    // Left out and null are different: the schema has no null.
+    if arguments.values().any(Value::is_null) {
+        return Err(invalid());
+    }
+    serde_json::from_value(Value::Object(arguments)).map_err(|_| invalid())
+}
+
+/// The tool result as JSON, and whether nothing at all could be read.
+fn answer<T: serde::Serialize>(
+    result: Result<T, String>,
+    nothing: impl FnOnce(&T) -> bool,
+) -> Result<(Value, bool), String> {
+    let result = result?;
+    let failed = nothing(&result);
+    let value = serde_json::to_value(result).map_err(|e| e.to_string())?;
+    Ok((value, failed))
+}
+
+pub type Cancelled = Box<dyn Fn() -> bool + Send>;
+pub type Work = Box<dyn FnOnce(&Config, Cancelled) -> Result<(Value, bool), String> + Send>;
+
+pub struct Job {
+    pub uses_car: bool,
+    pub work: Work,
+}
+
+pub fn car_job(
+    work: impl FnOnce(&Config, Cancelled) -> Result<(Value, bool), String> + Send + 'static,
+) -> Job {
+    Job {
+        uses_car: true,
+        work: Box::new(work),
+    }
+}
+
+fn local_job(work: fn(&Config) -> Result<(Value, bool), String>) -> Job {
+    Job {
+        uses_car: false,
+        work: Box::new(move |config, _| work(config)),
+    }
+}
+
+/// A connection that writes nothing more once the call has been cancelled.
+pub struct Stoppable {
+    car: Box<dyn Transport>,
+    cancelled: Cancelled,
+}
+
+impl Stoppable {
+    pub fn new(
+        car: Box<dyn Transport>,
+        cancelled: impl Fn() -> bool + Send + 'static,
+    ) -> Stoppable {
+        Stoppable {
+            car,
+            cancelled: Box::new(cancelled),
+        }
+    }
+}
+
+impl Transport for Stoppable {
+    fn send(&mut self, line: &Line) -> io::Result<()> {
+        if (self.cancelled)() {
+            return Err(io::Error::other("the call was cancelled"));
+        }
+        self.car.send(line)
+    }
+    fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        self.car.receive(timeout)
+    }
+    fn source(&self) -> Source {
+        self.car.source()
+    }
+}
+
+fn open(config: &Config, cancelled: Cancelled) -> Result<Box<dyn Transport>, String> {
+    // Opening a port already touches the adapter.
+    if cancelled() {
+        return Err("the call was cancelled".into());
+    }
+    if signals::received() {
+        return Err("the server is shutting down".into());
+    }
+    Ok(Box::new(Stoppable::new(config.target.open()?, cancelled)))
+}
+
+/// Arguments are checked in full before anything is opened.
+pub fn job(name: &str, arguments: Option<JsonObject>) -> Result<Job, ErrorData> {
+    Ok(match name {
+        "list_profiles" => {
+            parse::<NoArguments>(arguments)?;
+            local_job(|config| answer(Ok(read::profiles(config)), |_| false))
+        }
+        "list_ports" => {
+            parse::<NoArguments>(arguments)?;
+            // Serial ports only: no tool starts a Bluetooth scan.
+            local_job(|config| answer(read::ports(config, false), |_| false))
+        }
+        "status" => {
+            parse::<NoArguments>(arguments)?;
+            car_job(|config, cancelled| {
+                let status = open(config, cancelled).and_then(|car| read::status(config, car));
+                answer(status, |_| false)
+            })
+        }
+        "read_faults" => match parse::<FaultArguments>(arguments)?.module {
+            None => car_job(|config, cancelled| {
+                let faults = open(config, cancelled).and_then(|car| read::faults(config, car));
+                answer(faults, |f| !(f.stored.ok || f.pending.ok || f.permanent.ok))
+            }),
+            Some(module) => car_job(move |config, cancelled| {
+                read::plan_faults(config, &module)?;
+                let faults = open(config, cancelled)
+                    .and_then(|car| read::module_faults(config, car, &module));
+                answer(faults, |f| f.codes.is_none())
+            }),
+        },
+        "identify" => {
+            let args: ModuleArguments = parse(arguments)?;
+            car_job(move |config, cancelled| {
+                read::plan_identify(config, &args.module)?;
+                let found = open(config, cancelled)
+                    .and_then(|car| read::identify(config, car, &args.module, false));
+                answer(found, |f| f.identifiers.iter().all(|i| !i.ok))
+            })
+        }
+        "read_live" => {
+            let args: LiveArguments = parse(arguments)?;
+            car_job(move |config, cancelled| {
+                let samples = args.samples.unwrap_or(1);
+                read::plan_live(&args.sensors, samples)?;
+                let live = open(config, cancelled).and_then(|car| {
+                    let stop = Some(stop_in_time());
+                    read::live_until(config, car, &args.sensors, samples, stop)
+                });
+                answer(live, |l| l.readings.iter().all(|r| r.state == "error"))
+            })
+        }
+        "read_zones" => {
+            let args: ZoneArguments = parse(arguments)?;
+            car_job(move |config, cancelled| {
+                let plan = read::plan_zones(config, &args.module, args.zone.as_deref())?;
+                let from = args
+                    .from
+                    .as_deref()
+                    .map(|text| parse_zone_id(text).ok_or("from is a zone id, four hex digits"));
+                let limit = Limit {
+                    from: from.transpose()?,
+                    characters: Some(ZONE_CHARACTERS),
+                    stop: Some(stop_in_time()),
+                };
+                let zones = open(config, cancelled)
+                    .and_then(|car| read::read_zones(config, car, plan.limited(limit), false));
+                answer(zones, |z| z.zones.iter().all(|zone| !zone.ok))
+            })
+        }
+        _ => return Err(ErrorData::invalid_params("unknown tool", None)),
+    })
+}

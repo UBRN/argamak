@@ -1,0 +1,405 @@
+//! Turns the lines of an adapter into whole messages. Headers are on, so every line is one CAN
+//! frame: the sender's identifier and up to eight bytes. Long replies are put together here, for
+//! each sender apart.
+
+use super::error::{ElmError, failure_line};
+use crate::knowledge::CanId;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// How lines look on one connection.
+#[derive(Default)]
+pub(super) struct Shape {
+    /// 29-bit identifiers were selected.
+    pub extended: bool,
+    /// Standard units that are known not to fill their frames to eight bytes.
+    pub unfilled: BTreeSet<CanId>,
+}
+
+pub(super) fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+}
+
+/// A line without the notice some adapters print while they look for the bus.
+pub(super) fn unprefixed(line: &str) -> &str {
+    line.strip_prefix("SEARCHING...").unwrap_or(line).trim()
+}
+
+/// A line split into the identifier it starts with and the rest. An adapter
+/// shows a 29-bit identifier as four pairs or as one word of eight digits.
+fn split_id(line: &str, extended: bool) -> (Option<CanId>, impl Iterator<Item = &str>) {
+    let mut tokens = line.split_ascii_whitespace().peekable();
+    let mut id = tokens.next().unwrap_or_default().to_owned();
+    if extended && id.len() == 2 {
+        for _ in 0..3 {
+            match tokens.next_if(|t| t.len() == 2) {
+                Some(pair) => id.push_str(pair),
+                None => break,
+            }
+        }
+    }
+    let id = CanId::parse(&id).filter(|id| id.is_extended() == extended);
+    (id, tokens)
+}
+
+/// Who sent a line, however damaged the rest of it is.
+pub(super) fn sender(line: &str, extended: bool) -> Option<CanId> {
+    split_id(unprefixed(line), extended).0
+}
+
+/// Who says "response pending" in a line, if anyone does.
+pub(super) fn pending_from(line: &str, extended: bool) -> Option<CanId> {
+    let (id, rest) = split_id(unprefixed(line), extended);
+    let start: Vec<&str> = rest.take(4).collect();
+    id.filter(|_| matches!(start[..], ["03", "7F", _, "78"]))
+}
+
+/// A line of an answer with headers off: the bytes of a reply to `service` with
+/// no identifier before them, or a numbered part of a long one ("0: 49 02 01").
+pub(super) fn headerless(line: &str, service: u8) -> bool {
+    let mut tokens = unprefixed(line).split_ascii_whitespace();
+    let first = tokens.next().unwrap_or_default();
+    let positive = format!("{:02X}", service + 0x40);
+    let byte = |token: &str| token.len() == 2 && token.bytes().all(|b| b.is_ascii_hexdigit());
+    first == "0:" || (first == positive || first == "7F") && tokens.all(byte)
+}
+
+/// One line with headers on: "7E8 06 41 00 BE 3F A8 13 00".
+pub(super) fn frame(line: &str, extended: bool) -> Result<(CanId, Vec<u8>), ElmError> {
+    let (id, tokens) = split_id(line, extended);
+    let bytes = tokens
+        .map(|token| match token.len() {
+            2 if token.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                u8::from_str_radix(token, 16).map_err(|_| ElmError::Garbled)
+            }
+            _ => Err(ElmError::Garbled),
+        })
+        .collect::<Result<Vec<u8>, _>>()?;
+    match id {
+        Some(id) if (1..=8).contains(&bytes.len()) => Ok((id, bytes)),
+        _ => Err(ElmError::Garbled),
+    }
+}
+
+/// A long reply being put together.
+struct Long {
+    length: usize,
+    data: Vec<u8>,
+    next: u8,
+}
+
+/// What one control unit has sent so far (ISO 15765-2).
+#[derive(Default)]
+struct Sender {
+    messages: Vec<Vec<u8>>,
+    long: Option<Long>,
+    damaged: Option<ElmError>,
+}
+
+/// Whether a frame of `length` bytes, of which `used` carry the message, lost
+/// nothing. Standard OBD frames have eight bytes (ISO 15765-4): a shorter one
+/// has lost some, and could then be read as another message. A unit that may
+/// cut a frame to what it uses can also send fewer.
+fn whole(length: usize, used: usize, may_cut: bool) -> bool {
+    length == 8 || (may_cut && length == used)
+}
+
+impl Sender {
+    fn add(&mut self, frame: &[u8], may_cut: bool) -> Result<(), ElmError> {
+        let (&first, rest) = frame.split_first().ok_or(ElmError::Garbled)?;
+        let low = usize::from(first & 0x0F);
+        match first >> 4 {
+            // A whole message in one frame: at most 7 bytes, then padding.
+            0 if self.long.is_none() => {
+                if !(1..=7).contains(&low) {
+                    return Err(ElmError::Garbled);
+                }
+                let data = rest
+                    .get(..low)
+                    .filter(|_| whole(frame.len(), 1 + low, may_cut));
+                self.messages
+                    .push(data.ok_or(ElmError::Truncated)?.to_vec());
+            }
+            // The first frame of a long message holds its length and 6 bytes.
+            1 if self.long.is_none() => {
+                let (&second, data) = rest.split_first().ok_or(ElmError::Truncated)?;
+                let length = low << 8 | usize::from(second);
+                if length < 8 {
+                    return Err(ElmError::Garbled);
+                }
+                if data.len() != 6 {
+                    return Err(ElmError::Truncated);
+                }
+                self.long = Some(Long {
+                    length,
+                    data: data.to_vec(),
+                    next: 1,
+                });
+            }
+            // A following frame: numbered, 7 bytes unless it is the last.
+            2 => {
+                let long = self.long.as_mut().ok_or(ElmError::Truncated)?;
+                let wanted = (long.length - long.data.len()).min(7);
+                let in_order = low == usize::from(long.next);
+                let data = rest
+                    .get(..wanted)
+                    .filter(|_| in_order && whole(frame.len(), 1 + wanted, may_cut));
+                long.data.extend(data.ok_or(ElmError::Truncated)?);
+                long.next = (long.next + 1) % 16;
+                if long.data.len() == long.length {
+                    self.messages.extend(self.long.take().map(|done| done.data));
+                }
+            }
+            0 | 1 => return Err(ElmError::Truncated),
+            _ => return Err(ElmError::Garbled),
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Vec<Vec<u8>>, ElmError> {
+        let damaged = self
+            .damaged
+            .or_else(|| self.long.map(|_| ElmError::Truncated));
+        match damaged {
+            // A damaged reply must not hide that the unit is still busy.
+            Some(_) if self.messages.iter().any(|m| is_pending(m)) => Err(ElmError::Pending),
+            Some(error) => Err(error),
+            None => Ok(self.messages),
+        }
+    }
+}
+
+fn is_pending(message: &[u8]) -> bool {
+    matches!(message, [0x7F, _, 0x78])
+}
+
+/// The messages of each control unit, by its CAN identifier.
+pub type Replies = BTreeMap<CanId, Result<Vec<Vec<u8>>, ElmError>>;
+
+/// The lines in which a standard unit sent one short message in a frame that is
+/// exactly as long as the message.
+pub(super) fn cut_to_length(text: &str) -> BTreeMap<CanId, &str> {
+    let short = |line| {
+        let (id, bytes) = frame(line, false).ok()?;
+        let exact = bytes.len() < 8 && bytes.len() == 1 + usize::from(bytes[0]);
+        (id.is_obd_answer() && exact).then_some((id, line))
+    };
+    lines(text).map(unprefixed).filter_map(short).collect()
+}
+
+/// Turns the text before the prompt into messages.
+///
+/// A line that is not a frame spoils the whole reply. A broken sequence spoils
+/// the reply of its sender only, so that the others can still be read.
+pub fn parse_reply(text: &str, extended: bool) -> Result<Replies, ElmError> {
+    let unfilled = BTreeSet::new();
+    parse(text, &Shape { extended, unfilled })
+}
+
+pub(super) fn parse(text: &str, shape: &Shape) -> Result<Replies, ElmError> {
+    let extended = shape.extended;
+    let mut senders: BTreeMap<CanId, Sender> = BTreeMap::new();
+    let mut failure = None;
+    for line in lines(text) {
+        // The search notice is progress only, and only ahead of the frames.
+        let line = match senders.is_empty() {
+            true => unprefixed(line),
+            false => line,
+        };
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(error) = failure_line(line) {
+            failure.get_or_insert(error);
+            continue;
+        }
+        let (id, bytes) = frame(line, extended)?;
+        let sender = senders.entry(id).or_default();
+        if sender.damaged.is_none() {
+            let may_cut = !id.is_obd_answer() || shape.unfilled.contains(&id);
+            sender.damaged = sender.add(&bytes, may_cut).err();
+        }
+    }
+    let replies: Replies = senders
+        .into_iter()
+        .map(|(id, sender)| (id, sender.finish()))
+        .collect();
+    if let Some(error) = failure {
+        // "Please wait" followed by silence is not the same as silence.
+        let waiting = lines(text).any(|line| pending_from(line, extended).is_some());
+        return Err(match error {
+            ElmError::NoData if waiting => ElmError::Pending,
+            other => other,
+        });
+    }
+    if replies.is_empty() {
+        return Err(ElmError::Empty);
+    }
+    Ok(replies)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(id: u16, message: &[u8]) -> Result<Replies, ElmError> {
+        Ok(Replies::from([(
+            CanId::standard(id),
+            Ok(vec![message.to_vec()]),
+        )]))
+    }
+
+    #[test]
+    fn single_frames_drop_their_padding() {
+        let text = "7E8 04 41 0C 1A F8 00 00 00 \r\r";
+        assert_eq!(
+            parse_reply(text, false),
+            one(0x7E8, &[0x41, 0x0C, 0x1A, 0xF8])
+        );
+    }
+
+    #[test]
+    fn a_29_bit_identifier_is_read_as_a_whole() {
+        let id = CanId::parse("1F402E80").unwrap();
+        let message = vec![vec![0x62, 0xF1, 0x20, 0x41]];
+        for text in [
+            "1F 40 2E 80 04 62 F1 20 41 00 00 00\r",
+            "1F402E80 04 62 F1 20 41\r",
+        ] {
+            let replies = parse_reply(text, true).unwrap();
+            assert_eq!(
+                replies,
+                Replies::from([(id, Ok(message.clone()))]),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "752 01 62\r",
+            "1F 40 2E 8 04 62 F1 20 41\r",
+            "20 40 2E 80 01 62\r",
+        ] {
+            assert_eq!(parse_reply(text, true), Err(ElmError::Garbled), "{text:?}");
+        }
+        assert_eq!(pending_from("1F 40 2E 80 03 7F 22 78", true), Some(id));
+        assert_eq!(pending_from("1F 40 2E 80 03 7F 22 78", false), None);
+    }
+
+    #[test]
+    fn a_search_notice_before_the_frames_is_progress_only() {
+        let message = [0x41, 0x0C, 0x1A, 0xF8];
+        for text in [
+            "SEARCHING...\r7E8 04 41 0C 1A F8 00 00 00\r",
+            "SEARCHING...7E8 04 41 0C 1A F8 00 00 00\r",
+        ] {
+            assert_eq!(parse_reply(text, false), one(0x7E8, &message), "{text:?}");
+        }
+        for text in [
+            "7E8 04 41 0C 1A F8 00 00 00\rSEARCHING...\r",
+            "SEARCHING\r7E8 02 43 00 00 00 00 00 00\r",
+        ] {
+            assert_eq!(parse_reply(text, false), Err(ElmError::Garbled), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn long_reply_is_joined_and_padding_dropped() {
+        let text = "652 10 0A 62 F1 8C 41 42 43\r652 21 44 45 46 47 00 00 00\r";
+        let message = [0x62, 0xF1, 0x8C, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47];
+        assert_eq!(parse_reply(text, false), one(0x652, &message));
+    }
+
+    #[test]
+    fn frame_numbers_wrap_after_f() {
+        let mut text = String::from("652 10 7E 00 00 00 00 00 00\r");
+        for i in 1..=18 {
+            text.push_str(&format!("652 2{:X} 01 01 01 01 01 01 01\r", i % 16));
+        }
+        let message = parse_reply(&text, false)
+            .unwrap()
+            .remove(&CanId::standard(0x652))
+            .unwrap()
+            .unwrap();
+        assert_eq!(message[0].len(), 126);
+    }
+
+    #[test]
+    fn replies_of_two_units_may_be_interleaved() {
+        let text = "7E8 10 08 43 03 01 71 03 00\r7E9 10 08 43 03 04 20 01 43\r\
+                    7E9 21 03 00 00 00 00 00 00\r7E8 21 04 20 00 00 00 00 00\r";
+        let replies = parse_reply(text, false).unwrap();
+        assert_eq!(
+            replies[&CanId::standard(0x7E8)],
+            Ok(vec![vec![0x43, 3, 1, 0x71, 3, 0, 4, 0x20]])
+        );
+        assert_eq!(
+            replies[&CanId::standard(0x7E9)],
+            Ok(vec![vec![0x43, 3, 4, 0x20, 1, 0x43, 3, 0]])
+        );
+    }
+
+    #[test]
+    fn every_adapter_failure_is_a_distinct_error() {
+        let cases = [
+            ("NO DATA\r", ElmError::NoData),
+            ("UNABLE TO CONNECT\r", ElmError::UnableToConnect),
+            ("CAN ERROR\r", ElmError::CanError),
+            ("STOPPED\r", ElmError::Stopped),
+            ("?\r", ElmError::UnknownCommand),
+            ("BUFFER FULL\r", ElmError::BufferFull),
+            ("7E8 04 41 0C 1A F8\rBUFFER FULL\r", ElmError::BufferFull),
+            (
+                "7E8 04 41 0C 1A <DATA ERROR\r",
+                ElmError::Adapter("DATA ERROR"),
+            ),
+            ("BUS BUSY\r", ElmError::Adapter("BUS BUSY")),
+            ("LV RESET\r", ElmError::Adapter("LV RESET")),
+            ("ERR94\r", ElmError::Adapter("ERR")),
+            ("ELM327 v1.5\r", ElmError::AdapterReset),
+            ("", ElmError::Empty),
+            ("\r\r", ElmError::Empty),
+            ("7E8 04 41 0C 1A F\r", ElmError::Garbled),
+            ("41 0C 1A F8\r", ElmError::Garbled),
+            ("7E8\r", ElmError::Garbled),
+            ("7E8 03 7F 22 78\rNO DATA\r", ElmError::Pending),
+        ];
+        for (text, error) in cases {
+            assert_eq!(parse_reply(text, false), Err(error), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_broken_sequence_spoils_only_its_sender() {
+        use ElmError::{Garbled, Truncated};
+        let cases = [
+            // the second frame never arrived
+            ("7E9 10 0A 62 F1 8C 41 42 43\r", Truncated),
+            // a frame is missing in the middle
+            (
+                "7E9 10 14 62 F1 8C 41 42 43\r7E9 22 44 45 46 47 48 49 4A\r",
+                Truncated,
+            ),
+            // the first frame was lost
+            ("7E9 21 44 45 46 47 00 00 00\r", Truncated),
+            // a following frame that is too short
+            ("7E9 10 14 62 F1 8C 41 42 43\r7E9 21 44 45\r", Truncated),
+            // a new message before the long one ended
+            ("7E9 10 0A 62 F1 8C 41 42 43\r7E9 02 41 00\r", Truncated),
+            // lengths that the two kinds of frame cannot have
+            ("7E9 10 02 43 00 01 71 03 00\r", Garbled),
+            ("7E9 08 43 00 00 00 00 00 00\r", Garbled),
+            ("7E9 00 43\r", Garbled),
+            ("7E9 05 43 00\r", Truncated),
+        ];
+        for (text, error) in cases {
+            let replies =
+                parse_reply(&format!("7E8 02 43 00 00 00 00 00 00\r{text}"), false).unwrap();
+            assert_eq!(
+                replies[&CanId::standard(0x7E8)],
+                Ok(vec![vec![0x43, 0x00]]),
+                "{text:?}"
+            );
+            assert_eq!(replies[&CanId::standard(0x7E9)], Err(error), "{text:?}");
+        }
+    }
+}

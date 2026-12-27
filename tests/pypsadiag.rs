@@ -2,8 +2,8 @@
 //! reading in it. Skipped unless ARGAMAK_PYPSADIAG_DIR is set. The samples
 //! hold identity data, so only counts are printed, never a value or a name.
 
-use argamak::ops::load_definitions;
-use argamak::zones::parse_zone_id;
+use argamak::common::parse_zone_id;
+use argamak::knowledge::definitions::load_definitions;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

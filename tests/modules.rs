@@ -1,54 +1,18 @@
 //! Manufacturer modules against the simulator: identification, the choice of
 //! definitions, fault codes of one module and 29-bit modules.
 
-use argamak::backup;
-use argamak::ops::{self, Config, Source};
-use argamak::profile;
-use argamak::sim::Simulator;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+mod common;
 
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zones")
-}
-
-fn config(profile: &str, definitions: Option<&str>) -> Config {
-    Config {
-        port: None,
-        ble: None,
-        profile: profile::load(profile).unwrap(),
-        zones_dir: Some(fixtures()),
-        definitions: definitions.map(str::to_owned),
-    }
-}
-
-fn psa() -> Config {
-    config("psa-aee2010", None)
-}
+use argamak::car::Config;
+use argamak::common::Source;
+use argamak::knowledge;
+use argamak::knowledge::definitions::zone_file;
+use argamak::link::sim::Simulator;
+use argamak::read;
+use common::{car, config, fixtures, logged, psa, scratch};
 
 fn volvo() -> Config {
     config("volvo-spa", None)
-}
-
-fn car(misbehave: &[(&str, &str)]) -> Box<Simulator> {
-    let mut car = Simulator::new();
-    for (command, reply) in misbehave {
-        car.answer(command, reply);
-    }
-    Box::new(car)
-}
-
-fn logged(misbehave: &[(&str, &str)]) -> (Box<Simulator>, Arc<Mutex<Vec<String>>>) {
-    let car = car(misbehave);
-    let log = car.log();
-    (car, log)
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("argamak-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 /// F080 of 22 bytes with a supplier in bytes 6-7 and a variant in 19-22.
@@ -66,9 +30,8 @@ fn f080(supplier: &str, variant: &str) -> String {
     lines.join("\r")
 }
 
-fn zones(config: &Config, car: Box<Simulator>, zone: Option<&str>) -> Result<ops::Zones, String> {
-    let plan = ops::plan_zones(config, "ivi", zone)?;
-    ops::read_zones(config, car, plan, false)
+fn zones(config: &Config, car: Box<Simulator>, zone: Option<&str>) -> Result<read::Zones, String> {
+    common::read_zones(config, car, "ivi", zone)
 }
 
 // ---- identification and definitions ---------------------------------------------------------
@@ -88,7 +51,7 @@ fn the_multimedia_unit_is_identified_before_it_is_decoded() {
 
 #[test]
 fn identify_reports_the_variant_and_the_raw_bytes() {
-    let found = ops::identify(&psa(), car(&[]), "ivi", false).unwrap();
+    let found = read::identify(&psa(), car(&[]), "ivi", false).unwrap();
     assert_eq!(found.source, Source::Simulator);
     assert_eq!(found.variant.as_deref(), Some("RCC"));
     assert_eq!(found.identifiers[0].id, "F080");
@@ -109,7 +72,7 @@ fn identify_reports_the_variant_and_the_raw_bytes() {
         ("00 03", "00 00 99 99", None),
     ] {
         let reply = f080(supplier, variant);
-        let found = ops::identify(&psa(), car(&[("22F080", &reply)]), "ivi", false).unwrap();
+        let found = read::identify(&psa(), car(&[("22F080", &reply)]), "ivi", false).unwrap();
         assert_eq!(found.variant.as_deref(), name, "{supplier} {variant}");
         assert_eq!(found.variant_reason.is_none(), name.is_some());
     }
@@ -150,10 +113,10 @@ fn definitions_named_by_the_person_are_used_and_said_to_be_so() {
     assert!(read.zones[0].ok);
 
     let wrong = config("psa-aee2010", Some("SMEG"));
-    assert!(ops::plan_zones(&wrong, "ivi", None).is_err_and(|e| e.contains("RCC, NAC, IVI")));
+    assert!(read::plan_zones(&wrong, "ivi", None).is_err_and(|e| e.contains("RCC, NAC, IVI")));
     // Another module still identifies itself.
-    let plan = ops::plan_zones(&named, "bsi", Some("A001")).unwrap();
-    let read = ops::read_zones(&named, car(&[]), plan, false).unwrap();
+    let plan = read::plan_zones(&named, "bsi", Some("A001")).unwrap();
+    let read = read::read_zones(&named, car(&[]), plan, false).unwrap();
     assert_eq!(read.definitions.chosen_by, "identification");
 
     // A module with one definition file is not affected.
@@ -161,8 +124,8 @@ fn definitions_named_by_the_person_are_used_and_said_to_be_so() {
     let bsi = &mut single.profile.modules[0];
     bsi.zone_file = Some("BSI2010.json".into());
     bsi.variants.clear();
-    let plan = ops::plan_zones(&single, "bsi", Some("A001")).unwrap();
-    let read = ops::read_zones(&single, car(&[]), plan, false).unwrap();
+    let plan = read::plan_zones(&single, "bsi", Some("A001")).unwrap();
+    let read = read::read_zones(&single, car(&[]), plan, false).unwrap();
     assert_eq!(read.definitions.chosen_by, "profile");
 }
 
@@ -182,7 +145,7 @@ fn a_backup_records_its_definitions_and_diff_uses_them() {
     let save = |name: &str, misbehave: &[(&str, &str)]| {
         let dir = dir.join(name);
         std::fs::create_dir(&dir).unwrap();
-        backup::save(&psa(), car(misbehave), "ivi", &dir)
+        read::save_backup(&psa(), car(misbehave), "ivi", &dir)
             .unwrap()
             .file
     };
@@ -190,7 +153,7 @@ fn a_backup_records_its_definitions_and_diff_uses_them() {
     let second = save("b", &[("22A001", "664 04 62 A0 01 02")]);
     let text = std::fs::read_to_string(&first).unwrap();
     assert!(text.contains("\"definitions\": \"RCC\""), "{text}");
-    let diff = backup::diff(&first, &second, Some(&fixtures())).unwrap();
+    let diff = read::diff(&first, &second, Some(&fixtures())).unwrap();
     assert_eq!(
         diff.changes[0].fields[0].after.decoded,
         Some("Amber".into())
@@ -202,7 +165,7 @@ fn a_backup_records_its_definitions_and_diff_uses_them() {
         .replace("\"definitions\": \"RCC\"", "\"definitions\": \"NAC\"");
     let third = dir.join("c.json");
     std::fs::write(&third, edited).unwrap();
-    let diff = backup::diff(&first, &third, Some(&fixtures())).unwrap();
+    let diff = read::diff(&first, &third, Some(&fixtures())).unwrap();
     assert!(diff.changes[0].fields.is_empty() && !diff.notes.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -220,9 +183,9 @@ fn an_included_file_is_read_from_the_checkout_only() {
         std::fs::write(dir.join("json/BSI2010.json"), text).unwrap();
     };
     std::fs::write(dir.join("data/Ident.json"), r#"{"F080": {"name": "ZA"}}"#).unwrap();
-    let profile = profile::load("psa-aee2010").unwrap();
+    let profile = knowledge::load("psa-aee2010").unwrap();
     let module = profile.module("bsi").unwrap();
-    let load = || ops::zone_file(Some(&dir), module, "BSI2010.json");
+    let load = || zone_file(Some(&dir), module, "BSI2010.json");
 
     write("./data/Ident.json");
     assert_eq!(load().unwrap().zones.len(), 2);
@@ -242,7 +205,7 @@ fn an_included_file_is_read_from_the_checkout_only() {
 #[test]
 fn fault_codes_of_one_module_show_their_status() {
     let (car, log) = logged(&[]);
-    let faults = ops::module_faults(&psa(), car, "abs").unwrap();
+    let faults = read::module_faults(&psa(), car, "abs").unwrap();
     assert!(faults.ok, "{:?}", faults.reason);
     assert_eq!(
         (faults.source, faults.status_mask.as_str()),
@@ -264,7 +227,7 @@ fn fault_codes_of_one_module_show_their_status() {
 
 #[test]
 fn an_empty_list_needs_a_complete_answer() {
-    let empty = ops::module_faults(&psa(), car(&[]), "airbag").unwrap();
+    let empty = read::module_faults(&psa(), car(&[]), "airbag").unwrap();
     assert!(empty.ok);
     assert!(empty.codes.unwrap().is_empty());
 
@@ -273,7 +236,7 @@ fn an_empty_list_needs_a_complete_answer() {
         "644 03 7F 19 11",
         "644 03 59 02 09\r645 03 59 02 09",
     ] {
-        let outcome = ops::module_faults(&psa(), car(&[("190209", silent)]), "airbag");
+        let outcome = read::module_faults(&psa(), car(&[("190209", silent)]), "airbag");
         assert!(outcome.is_err(), "{silent}");
     }
     for damaged in [
@@ -282,13 +245,13 @@ fn an_empty_list_needs_a_complete_answer() {
         "644 07 59 02 09 00 00 00 09", // a code cannot be empty
         "644 10 0B 59 02 09 12 34 56", // second frame missing
     ] {
-        let outcome = ops::module_faults(&psa(), car(&[("190209", damaged)]), "airbag");
+        let outcome = read::module_faults(&psa(), car(&[("190209", damaged)]), "airbag");
         let list = outcome.ok().and_then(|f| f.codes);
         assert!(list.is_none(), "{damaged}");
     }
     // A unit that does not report whether codes are stored cannot say "none".
     let partial = [("190209", "644 03 59 02 01")];
-    let faults = ops::module_faults(&psa(), car(&partial), "airbag").unwrap();
+    let faults = read::module_faults(&psa(), car(&partial), "airbag").unwrap();
     assert!(!faults.ok && faults.codes.is_none());
     assert!(faults.reason.unwrap().contains("stored"));
 }
@@ -298,7 +261,7 @@ fn a_module_that_wants_the_extended_session_gets_it_and_leaves_it() {
     let mut car = Box::new(Simulator::new());
     car.answer_first("190209", "652 03 7F 19 7F");
     let log = car.log();
-    let faults = ops::module_faults(&psa(), car, "bsi").unwrap();
+    let faults = read::module_faults(&psa(), car, "bsi").unwrap();
     assert!(faults.ok);
     let log = log.lock().unwrap();
     let tail: Vec<&str> = log
@@ -317,11 +280,11 @@ fn codes_are_offered_only_where_the_profile_says_so() {
         ("generic-obd", "abs"),
     ] {
         let (car, log) = logged(&[]);
-        assert!(ops::module_faults(&config(profile, None), car, module).is_err());
+        assert!(read::module_faults(&config(profile, None), car, module).is_err());
         assert!(log.lock().unwrap().is_empty(), "{profile} {module}");
     }
     // Safety modules have no zones to read and are not planned for.
-    assert!(ops::plan_zones(&psa(), "abs", None).is_err());
+    assert!(read::plan_zones(&psa(), "abs", None).is_err());
 }
 
 // ---- 29-bit modules --------------------------------------------------------------------------
@@ -329,7 +292,7 @@ fn codes_are_offered_only_where_the_profile_says_so() {
 #[test]
 fn a_29_bit_module_is_addressed_with_fixed_commands_and_identified() {
     let (car, log) = logged(&[]);
-    let found = ops::identify(&volvo(), car, "cem", false).unwrap();
+    let found = read::identify(&volvo(), car, "cem", false).unwrap();
     assert!(found.complete, "{:?}", found.notes);
     let ids: Vec<&str> = found.identifiers.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["F120", "F12A", "F12E", "F18C"]);
@@ -355,19 +318,19 @@ fn a_29_bit_module_is_addressed_with_fixed_commands_and_identified() {
 #[test]
 fn a_29_bit_reply_may_show_its_identifier_in_one_piece() {
     let reply = [("22F120", "1F402E80 05 62 F1 20 41 42")];
-    let found = ops::identify(&volvo(), car(&reply), "cem", false).unwrap();
+    let found = read::identify(&volvo(), car(&reply), "cem", false).unwrap();
     assert_eq!(found.identifiers[0].raw.as_deref(), Some("41 42"));
     // ... and a reply from another module is not this module's.
     let other = [("22F120", "1E C6 0E 80 05 62 F1 20 41 42")];
-    let found = ops::identify(&volvo(), car(&other), "cem", false).unwrap();
+    let found = read::identify(&volvo(), car(&other), "cem", false).unwrap();
     assert!(!found.identifiers[0].ok);
 }
 
 #[test]
 fn volvo_modules_offer_no_zone_reads() {
     for module in ["cem", "ecm", "tcm"] {
-        assert!(ops::plan_zones(&volvo(), module, Some("F106")).is_err());
-        let found = ops::identify(&volvo(), car(&[]), module, false).unwrap();
+        assert!(read::plan_zones(&volvo(), module, Some("F106")).is_err());
+        let found = read::identify(&volvo(), car(&[]), module, false).unwrap();
         assert!(found.complete, "{module}: {:?}", found.notes);
     }
 }
@@ -375,10 +338,16 @@ fn volvo_modules_offer_no_zone_reads() {
 #[test]
 fn identity_identifiers_named_by_the_reports_are_masked() {
     for did in [0xF114, 0xEDA0, 0xED20, 0xF13F, 0x0004, 0xF190, 0xF18C] {
-        assert!(argamak::zones::is_identification(did), "{did:04X}");
+        assert!(
+            argamak::knowledge::definitions::is_identification(did),
+            "{did:04X}"
+        );
     }
     for did in [0xF113, 0xF115, 0xF120, 0xF080] {
-        assert!(!argamak::zones::is_identification(did), "{did:04X}");
+        assert!(
+            !argamak::knowledge::definitions::is_identification(did),
+            "{did:04X}"
+        );
     }
 }
 
@@ -391,7 +360,7 @@ fn a_backup_records_version_identification_and_what_was_not_read() {
     let read = |misbehave: &[(&str, &str)], module: &str, name: &str| -> serde_json::Value {
         let dir = dir.join(name);
         std::fs::create_dir(&dir).unwrap();
-        let file = backup::save(&named, car(misbehave), module, &dir)
+        let file = read::save_backup(&named, car(misbehave), module, &dir)
             .unwrap()
             .file;
         serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
