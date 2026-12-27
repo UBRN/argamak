@@ -183,7 +183,12 @@ impl Ble {
         };
         // From here on, dropping the value disconnects.
         let mut ble = Ble { radio, channel };
-        ble.radio.subscribe(&ble.channel)?;
+        ble.radio.subscribe(&ble.channel).map_err(|e| {
+            format!(
+                "cannot listen to {name}: {e}. Some adapters have to be paired first: accept the \
+                 system's request or pair it in the Bluetooth settings, then try again"
+            )
+        })?;
         Ok(ble)
     }
 
@@ -284,6 +289,7 @@ mod tests {
         writes: Vec<(String, Vec<u8>)>,
         line: Vec<u8>,
         car: Simulator,
+        refuses_subscribe: bool,
     }
 
     /// A radio that reaches the simulated adapter.
@@ -325,7 +331,10 @@ mod tests {
         fn subscribe(&mut self, channel: &Channel) -> Result<(), String> {
             let call = format!("subscribe {}", &channel.notify[4..8]);
             self.air().calls.push(call);
-            Ok(())
+            match self.air().refuses_subscribe {
+                true => Err("Bluetooth did not answer in time".into()),
+                false => Ok(()),
+            }
         }
         fn write(&mut self, channel: &Channel, bytes: &[u8]) -> io::Result<()> {
             let mut air = self.air();
@@ -425,6 +434,18 @@ mod tests {
             assert_eq!(fake.air().calls, ["scan", "connect 0", "disconnect"]);
             assert!(fake.air().writes.is_empty());
         }
+    }
+
+    #[test]
+    fn a_refused_subscription_says_to_pair() {
+        let fake = Fake::new(&["OBDLink CX"], vgate());
+        fake.air().refuses_subscribe = true;
+        let error = fake.connect("OBDLink CX").err().unwrap();
+        assert!(
+            error.contains("pair") && error.contains("in time"),
+            "{error}"
+        );
+        assert!(fake.air().writes.is_empty());
     }
 
     #[test]

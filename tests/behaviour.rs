@@ -85,27 +85,42 @@ fn stored(misbehave: &[(&str, &str)]) -> CodeList {
     ops::faults(&config(None), sim(misbehave)).unwrap().stored
 }
 
-const TWO_UNITS: (&str, &str) = ("0100", "7E8 06 41 00 9E 3E 80 01\r7E9 06 41 00 80 00 00 00");
+const TWO_UNITS: (&str, &str) = (
+    "0100",
+    "7E8 06 41 00 9E 3E 80 01 00\r7E9 06 41 00 80 00 00 00 00",
+);
 
 // ---- "no codes" ---------------------------------------------------------------------
 
 #[test]
 fn no_codes_needs_every_unit_that_answered_the_first_request() {
-    let list = stored(&[TWO_UNITS, ("03", "7E8 02 43 00")]);
+    let list = stored(&[TWO_UNITS, ("03", "7E8 02 43 00 00 00 00 00 00")]);
     assert!(!list.ok && list.codes.is_none());
     assert_eq!(
         list.reason.as_deref(),
         Some("control unit 7E9 did not answer")
     );
 
-    let both = stored(&[TWO_UNITS, ("03", "7E8 02 43 00\r7E9 02 43 00")]);
+    let both = stored(&[
+        TWO_UNITS,
+        (
+            "03",
+            "7E8 02 43 00 00 00 00 00 00\r7E9 02 43 00 00 00 00 00 00",
+        ),
+    ]);
     assert!(both.ok);
     assert_eq!(both.codes, Some(vec![]));
 }
 
 #[test]
 fn an_incomplete_list_keeps_the_codes_it_has() {
-    let list = stored(&[TWO_UNITS, ("03", "7E8 04 43 01 01 71\r7E9 03 7F 03 11")]);
+    let list = stored(&[
+        TWO_UNITS,
+        (
+            "03",
+            "7E8 04 43 01 01 71 00 00 00\r7E9 03 7F 03 11 00 00 00 00",
+        ),
+    ]);
     assert!(!list.ok);
     assert_eq!(list.codes, Some(vec!["P0171".into()]));
     assert!(list.reason.unwrap().contains("7E9"));
@@ -114,13 +129,13 @@ fn an_incomplete_list_keeps_the_codes_it_has() {
 #[test]
 fn a_damaged_fault_reply_is_never_no_codes() {
     for reply in [
-        "7E8 02 43 00\r7E9 03 7F 03 78", // still pending
-        "7E8 10 02 43 00 01 71 03 00",   // long reply with a short length
-        "7E8 04 43 00 00 55",            // more bytes than the count
-        "7E8 04 43 02 01 71",            // fewer bytes than the count
-        "7E8 08 43 00 00 00 00 00 00",   // single frame longer than 7
-        "7E8 10 08 43 03 01 71 03 00",   // second frame missing
-        "43 00",                         // headers missing
+        "7E8 02 43 00 00 00 00 00 00\r7E9 03 7F 03 78 00 00 00 00", // still pending
+        "7E8 10 02 43 00 01 71 03 00", // long reply with a short length
+        "7E8 04 43 00 00 55 00 00 00", // more bytes than the count
+        "7E8 04 43 02 01 71 00 00 00", // fewer bytes than the count
+        "7E8 08 43 00 00 00 00 00 00", // single frame longer than 7
+        "7E8 10 08 43 03 01 71 03 00", // second frame missing
+        "43 00",                       // headers missing
         "NO DATA",
     ] {
         let list = stored(&[("03", reply)]);
@@ -197,7 +212,7 @@ fn no_next_request_on_top_of_a_pending_one() {
     assert_eq!(sent_after(&log, "22A001"), [""; 0]);
     assert!(!zones.complete);
 
-    let car = self::car(&[("03", "7E8 03 7F 03 78")]);
+    let car = self::car(&[("03", "7E8 03 7F 03 78 00 00 00 00")]);
     let log = car.log();
     let faults = ops::faults(&config(None), Box::new(car)).unwrap();
     assert!(!faults.pending.ok && !faults.permanent.ok);
@@ -346,7 +361,7 @@ fn a_damaged_zone_reply_is_an_error_without_data_in_it() {
         "652 04 62 A0 01 01 <DATA ERROR", // adapter saw a bad frame
         "BUFFER FULL",
         "652 03 7F 22 78",
-        "7E8 04 62 A0 01 01", // another unit
+        "7E8 04 62 A0 01 01 00 00 00", // another unit
         "652 04 62 A0 01 01\r653 04 62 A0 01 01",
     ];
     for reply in replies {
@@ -386,7 +401,7 @@ fn reading_stops_after_five_silences_in_a_row() {
 
 #[test]
 fn live_values_report_unsupported_and_failed_apart() {
-    let car = sim(&[("010C", "7E8 03 41 0C 1A"), ("0105", "7E8 03 41 0C 00")]);
+    let car = sim(&[("010C", "7E8 03 41 0C 1A 00 00 00 00"), ("0105", "NO DATA")]);
     let names = ["rpm", "coolant_temp", "maf", "control_module_voltage"].map(String::from);
     let live = ops::live(&config(None), car, &names, 3).unwrap();
     let states: Vec<_> = live.readings.iter().map(|r| (r.name, r.state)).collect();
@@ -409,8 +424,14 @@ fn live_values_report_unsupported_and_failed_apart() {
 #[test]
 fn live_values_of_two_units_are_never_mixed() {
     let car = sim(&[
-        ("0100", "7E9 06 41 00 00 10 00 00\r7E8 06 41 00 00 10 00 00"),
-        ("010C", "7E9 04 41 0C 1F 40\r7E8 04 41 0C 0F A0"),
+        (
+            "0100",
+            "7E9 06 41 00 00 10 00 00 00\r7E8 06 41 00 00 10 00 00 00",
+        ),
+        (
+            "010C",
+            "7E9 04 41 0C 1F 40 00 00 00\r7E8 04 41 0C 0F A0 00 00 00",
+        ),
     ]);
     let live = ops::live(&config(None), car, &["rpm".to_owned()], 4).unwrap();
     let rpm = &live.readings[0];
@@ -426,11 +447,11 @@ fn live_values_of_two_units_are_never_mixed() {
 #[test]
 fn a_wider_range_stated_by_the_car_is_applied() {
     let ranges = [
-        ("0100", "7E8 06 41 00 00 20 00 01"),
-        ("0120", "7E8 06 41 20 00 00 00 01"),
-        ("0140", "7E8 06 41 40 00 02 00 00"),
-        ("014F", "7E8 06 41 4F 00 00 00 4D"),
-        ("010B", "7E8 03 41 0B 7F"),
+        ("0100", "7E8 06 41 00 00 20 00 01 00"),
+        ("0120", "7E8 06 41 20 00 00 00 01 00"),
+        ("0140", "7E8 06 41 40 00 02 00 00 00"),
+        ("014F", "7E8 06 41 4F 00 00 00 4D 00"),
+        ("010B", "7E8 03 41 0B 7F 00 00 00 00"),
     ];
     let names = ["intake_map".to_owned()];
     let live = ops::live(&config(None), sim(&ranges), &names, 1).unwrap();
@@ -689,17 +710,24 @@ fn nothing_is_sent_when_the_session_cannot_be_renewed() {
 
 #[test]
 fn every_list_is_judged_by_every_unit_heard_in_any_of_them() {
-    let both = "7E8 02 43 00\r7E9 02 43 00";
-    let faults = ops::faults(&config(None), sim(&[("03", both), ("07", "7E8 02 47 00")])).unwrap();
+    let both = "7E8 02 43 00 00 00 00 00 00\r7E9 02 43 00 00 00 00 00 00";
+    let faults = ops::faults(
+        &config(None),
+        sim(&[("03", both), ("07", "7E8 02 47 00 00 00 00 00 00")]),
+    )
+    .unwrap();
     assert!(faults.stored.ok);
     assert!(!faults.pending.ok && faults.pending.codes.is_none());
 
     // A unit first heard in a later list makes the earlier ones incomplete.
-    let later = [("07", "7E8 02 47 00\r7E9 02 47 00")];
+    let later = [(
+        "07",
+        "7E8 02 47 00 00 00 00 00 00\r7E9 02 47 00 00 00 00 00 00",
+    )];
     let faults = ops::faults(&config(None), sim(&later)).unwrap();
     assert!(!faults.stored.ok && faults.stored.reason.unwrap().contains("7E9"));
     // ... even when that later reply is unusable as a whole.
-    let lost = [("07", "7E9 02 47 00\rBUFFER FULL")];
+    let lost = [("07", "7E9 02 47 00 00 00 00 00 00\rBUFFER FULL")];
     let faults = ops::faults(&config(None), sim(&lost)).unwrap();
     assert!(!faults.stored.ok);
 }
@@ -719,7 +747,7 @@ fn pending_survives_whatever_else_arrived() {
         let _ = read_zones(&config(None), Box::new(car), None, false);
         assert_eq!(sent_after(&log, "22A001"), [""; 0], "{rest}");
     }
-    let car = car(&[("03", "7E8 03 7F 03 78\rBUFFER FULL")]);
+    let car = car(&[("03", "7E8 03 7F 03 78 00 00 00 00\rBUFFER FULL")]);
     let log = car.log();
     let _ = ops::faults(&config(None), Box::new(car));
     assert_eq!(sent_after(&log, "03"), [""; 0]);
@@ -805,8 +833,11 @@ fn car_with_every_zone_refused() -> Simulator {
 #[test]
 fn a_unit_that_never_listed_a_value_is_not_believed() {
     let car = sim(&[
-        ("0100", "7E9 06 41 00 00 20 00 00"),
-        ("010B", "7E8 03 41 0B 10\r7E9 03 41 0B 64"),
+        ("0100", "7E9 06 41 00 00 20 00 00 00"),
+        (
+            "010B",
+            "7E8 03 41 0B 10 00 00 00 00\r7E9 03 41 0B 64 00 00 00 00",
+        ),
     ]);
     let live = ops::live(&config(None), car, &["intake_map".to_owned()], 2).unwrap();
     assert_eq!(live.readings[0].control_unit.as_deref(), Some("7E9"));

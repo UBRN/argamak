@@ -21,6 +21,9 @@ const LISTEN: Duration = Duration::from_secs(6);
 const START: Duration = Duration::from_secs(30);
 const CONNECT: Duration = Duration::from_secs(15);
 const SETUP: Duration = Duration::from_secs(10);
+/// Switching notifications on is when an adapter may ask to be paired, and a
+/// person has to answer.
+const SUBSCRIBE: Duration = Duration::from_secs(30);
 const WRITE: Duration = Duration::from_secs(3);
 const SHORT: Duration = Duration::from_secs(5);
 /// Notifications nobody has read yet. More than any reply needs.
@@ -193,7 +196,7 @@ impl Radio for Btle {
             }
         });
         self.notified = Some(notified);
-        run(&self.runtime, SETUP, async move {
+        run(&self.runtime, SUBSCRIBE, async move {
             peripheral.subscribe(&notify).await
         })
     }
@@ -230,5 +233,15 @@ impl Radio for Btle {
                 peripheral.disconnect().await
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_person_has_time_to_accept_pairing() {
+        assert!(SUBSCRIBE >= Duration::from_secs(30));
     }
 }

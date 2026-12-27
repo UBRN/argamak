@@ -4,6 +4,9 @@ use crate::elm::ElmError;
 use crate::guard::Request;
 use serde::Serialize;
 
+/// "Busy, repeat request": the unit did not do it, and may if asked again.
+pub const BUSY: u8 = 0x21;
+
 /// Words for the negative response codes a read can get.
 pub fn refusal(code: u8) -> String {
     let words = match code {
@@ -12,8 +15,9 @@ pub fn refusal(code: u8) -> String {
         0x12 => "subfunction not supported",
         0x13 => "wrong message length",
         0x14 => "response too long",
-        0x21 => "busy, repeat later",
+        BUSY => "busy, another diagnostic tool may be talking to it",
         0x22 => "conditions not correct",
+        0x25 => "a part behind the module did not answer it",
         0x31 => "not available (request out of range)",
         0x33 => "security access required",
         0x78 => "response pending",
@@ -24,8 +28,39 @@ pub fn refusal(code: u8) -> String {
     format!("{words} (0x{code:02X})")
 }
 
+/// Bytes of data the standard gives a mode 01 parameter, for those used here.
+fn data_length(pid: u8) -> Option<usize> {
+    // The support bitmaps and the two parameters that state wider ranges.
+    if pid.is_multiple_of(0x20) || matches!(pid, 0x4F | 0x50) {
+        return Some(4);
+    }
+    SENSORS.iter().find(|s| s.pid == pid).map(|s| s.len)
+}
+
+/// What units fill unused bytes of a frame with.
+const FILLER: [u8; 5] = [0x00, 0x55, 0xAA, 0xCC, 0xFF];
+
+/// Some cars count padding into the length of a mode 01 reply (seen: a Renault
+/// that appends AA to 0100). The data has a fixed length and comes first, so a
+/// tail of one repeated filler byte is dropped. Any other tail is left for the
+/// decoder to refuse.
+fn without_filler(mut message: Vec<u8>) -> Vec<u8> {
+    let Some(end) = message.get(1).and_then(|&pid| data_length(pid)) else {
+        return message;
+    };
+    // the service and the parameter come before the data
+    if let Some(&[first, ref rest @ ..]) = message.get(2 + end..)
+        && FILLER.contains(&first)
+        && rest.iter().all(|&byte| byte == first)
+    {
+        message.truncate(2 + end);
+    }
+    message
+}
+
 /// The final answer in what one control unit sent for a request. Every message
-/// must belong to the request; "response pending" may only come before it.
+/// must belong to the request; "response pending" and "busy" may only come
+/// before it.
 pub fn match_reply(request: &Request, messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmError> {
     let sent = request.bytes();
     let service = sent[0];
@@ -40,26 +75,31 @@ pub fn match_reply(request: &Request, messages: Vec<Vec<u8>>) -> Result<Vec<u8>,
 
     let mut answer = None;
     let mut pending = false;
+    let mut busy = false;
     for message in messages {
         if answer.is_some() {
             return Err(ElmError::Mismatch);
         }
         match message[..] {
             [0x7F, about, 0x78] if about == service => pending = true,
+            [0x7F, about, BUSY] if about == service => busy = true,
             [0x7F, about, code] if about == service => answer = Some(Err(ElmError::Negative(code))),
             [first, ..] if first == service + 0x40 && message[1..].starts_with(echo) => {
                 if needs_data && message.len() == 1 + echo.len() {
                     return Err(ElmError::Empty);
                 }
-                answer = Some(Ok(message));
+                answer = Some(Ok(match service {
+                    0x01 => without_filler(message),
+                    _ => message,
+                }));
             }
             _ => return Err(ElmError::Mismatch),
         }
     }
-    answer.unwrap_or(Err(if pending {
-        ElmError::Pending
-    } else {
-        ElmError::Empty
+    answer.unwrap_or(Err(match (pending, busy) {
+        (true, _) => ElmError::Pending,
+        (false, true) => ElmError::Negative(BUSY),
+        (false, false) => ElmError::Empty,
     }))
 }
 
@@ -289,6 +329,23 @@ mod tests {
         let rpm = Request::current_data(0x0C);
         assert_eq!(run(rpm, &[&[0x41, 0x0C]]), Err(ElmError::Empty));
         assert_eq!(run(Request::stored_codes(), &[]), Err(ElmError::Empty));
+    }
+
+    #[test]
+    fn only_a_tail_of_filler_is_dropped_from_current_data() {
+        let cases: [(u8, &[u8], usize); 6] = [
+            (0x00, &[0x41, 0x00, 1, 2, 3, 4, 0xAA], 6),
+            (0x0C, &[0x41, 0x0C, 0x1A, 0xF8, 0x55, 0x55], 4),
+            (0x05, &[0x41, 0x05, 0x7B, 0x00], 3),
+            // not filler, mixed filler, and a parameter of unknown length
+            (0x05, &[0x41, 0x05, 0x00, 0x7B], 4),
+            (0x0C, &[0x41, 0x0C, 0x1A, 0xF8, 0x00, 0xAA], 6),
+            (0x11, &[0x41, 0x11, 0x22, 0x00], 4),
+        ];
+        for (pid, message, length) in cases {
+            let answer = run(Request::current_data(pid), &[message]).unwrap();
+            assert_eq!(answer, message[..length], "{message:02X?}");
+        }
     }
 
     #[test]

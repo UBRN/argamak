@@ -56,6 +56,11 @@ impl CanId {
     pub fn is_extended(self) -> bool {
         self.extended
     }
+
+    /// One of the identifiers ISO 15765-4 gives to answers of standard OBD.
+    pub fn is_obd_answer(self) -> bool {
+        !self.extended && (0x7E8..=0x7EF).contains(&self.value)
+    }
 }
 
 impl std::fmt::Display for CanId {
@@ -158,18 +163,51 @@ pub struct Serial {
     port: Box<dyn serialport::SerialPort>,
 }
 
+/// The speeds to open a port with, the next only when the one before is refused.
+fn speeds(chosen: Option<u32>) -> Vec<u32> {
+    match chosen {
+        Some(speed) => vec![speed],
+        // 38400 is the usual ELM327 speed; Bluetooth serial devices ignore it.
+        // Some ports have no line speed and refuse to set one: 0 leaves it alone.
+        None => vec![38400, 0],
+    }
+}
+
 impl Serial {
+    /// Opens a port at the usual ELM327 speed.
     pub fn open(path: &str) -> io::Result<Serial> {
-        // 38400 is the usual ELM327 speed. Bluetooth serial devices ignore it.
+        Serial::open_at(path, None)
+    }
+
+    /// Opens a port at the speed the person chose, or at the usual one.
+    pub fn open_at(path: &str, speed: Option<u32>) -> io::Result<Serial> {
         let open = |speed| {
             serialport::new(path, speed)
                 .timeout(Duration::from_secs(2))
                 .open()
         };
-        // Some ports have no line speed and refuse to set one. Speed 0 leaves it alone.
-        let port = open(38400).or_else(|first| open(0).map_err(|_| first))?;
+        let speeds = speeds(speed);
+        let port = open(speeds[0]).or_else(|first| {
+            let later = speeds[1..].iter().find_map(|&speed| open(speed).ok());
+            later.ok_or(first)
+        })?;
         Ok(Serial { port })
     }
+}
+
+/// Ports macOS has of its own. No adapter is behind them.
+const SYSTEM_PORTS: [&str; 3] = ["Bluetooth-Incoming-Port", "debug-console", "wlan-debug"];
+
+/// Why a listed serial port is not one to connect to, going by its name.
+pub fn port_note(path: &str) -> Option<String> {
+    let macos = path
+        .strip_prefix("/dev/cu.")
+        .or_else(|| path.strip_prefix("/dev/tty."))?;
+    if SYSTEM_PORTS.contains(&macos) {
+        return Some("a system port, not an adapter".into());
+    }
+    path.starts_with("/dev/tty.")
+        .then(|| format!("the dial-in twin of /dev/cu.{macos}; use that one"))
 }
 
 impl Transport for Serial {
@@ -205,6 +243,29 @@ impl Transport for Serial {
 mod tests {
     use super::*;
     use serialport::{SerialPort, TTYPort};
+
+    #[test]
+    fn a_chosen_speed_is_not_replaced_by_another() {
+        assert_eq!(speeds(None), [38400, 0]);
+        assert_eq!(speeds(Some(115200)), [115200]);
+    }
+
+    #[test]
+    fn dial_in_twins_and_system_ports_are_marked() {
+        assert!(port_note("/dev/cu.usbserial-1").is_none());
+        assert!(port_note("/dev/ttyUSB0").is_none());
+        assert!(port_note("COM3").is_none());
+        let twin = port_note("/dev/tty.usbserial-1").unwrap();
+        assert!(twin.contains("/dev/cu.usbserial-1"), "{twin}");
+        for path in [
+            "/dev/cu.Bluetooth-Incoming-Port",
+            "/dev/tty.debug-console",
+            "/dev/cu.wlan-debug",
+        ] {
+            let note = port_note(path).unwrap();
+            assert!(note.contains("system port"), "{path}: {note}");
+        }
+    }
 
     #[test]
     fn only_whole_identifiers_parse() {
