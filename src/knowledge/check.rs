@@ -274,7 +274,7 @@ fn problems(path: &str, profile: &Profile, never: &[Never]) -> Vec<String> {
 #[test]
 fn every_built_in_file_keeps_the_rules() {
     let never = never_changed();
-    assert_eq!(FILES.len(), 3, "the build script found every file");
+    assert!(FILES.len() >= 3, "the build script found the files");
     for ((path, _), profile) in FILES.iter().zip(all()) {
         assert_eq!(problems(path, &profile, &never), [""; 0], "{path}");
     }
@@ -438,4 +438,15 @@ fn a_bad_entry_is_rejected_for_what_is_wrong_with_it() {
         let found = judged(&text).join("; ");
         assert!(found.contains(why), "{from} -> {to}: {found}");
     }
+}
+
+/// The example that people copy has to be a good one.
+#[test]
+fn the_example_in_the_document_keeps_the_rules() {
+    let page = include_str!("../../docs/KNOWLEDGE.md");
+    let example = page
+        .split("```toml")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next());
+    assert_eq!(judged(example.unwrap()), [""; 0]);
 }

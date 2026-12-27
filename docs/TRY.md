@@ -74,19 +74,39 @@ And the settings of the multimedia unit, with the small invented definitions tha
       Phone mirroring: false
     F18C Unit serial [default]
       hidden: may identify the car or a person (--show-identity shows it)
+    note: profile psa-aee2010 is unverified: its decoded values have not been confirmed on a car by this project; check them against the car
 
 Try `zones bsi` too. The simulated body computer refuses one zone and stays silent on another, so you can see how
 Argamak says that it does not know.
 
-## 5. Let an assistant read it
+## 5. Change a setting, and take it back
+
+Settings can be changed in the simulator only. First a plan, which changes nothing:
+
+    ./target/release/argamak --profile psa-aee2010 plan bsi 2327 welcome_light on
+
+    source: simulator
+    profile: psa-aee2010, module: bsi
+    zone 2327, welcome_light: off -> on
+    bytes: 00 -> 01
+    nothing was changed. To change it, a person runs this in a terminal before ...:
+      argamak apply bsi-...-2327
+
+Run the `apply` line it printed, with `./target/release/` in front. It shows the plan again, says what cannot be
+promised, and asks you to type `change zone 2327 welcome_light to on`. Afterwards it says what the unit holds.
+
+Take it back with `./target/release/argamak undo`. Look at the snapshots that were kept with
+`./target/release/argamak restore`. `./target/release/argamak profiles` lists the other settings.
+
+## 6. Let an assistant read it
 
 Argamak is also an MCP server. Add it to your client, still on the simulator:
 
-    claude mcp add argamak -- "$PWD/target/release/argamak" mcp
-    codex mcp add argamak -- "$PWD/target/release/argamak" mcp
+    claude mcp add argamak -- "$PWD/target/release/argamak" mcp --profile psa-aee2010
+    codex mcp add argamak -- "$PWD/target/release/argamak" mcp --profile psa-aee2010
 
 Then ask: "What fault codes does the car have?" The answer should name the simulator. A client cannot switch the
-server to a real car, and cannot write anything.
+server to a real car. It can plan a change of the simulated car, but not make it: that is up to you, in a terminal.
 
 ## Next
 

@@ -40,7 +40,7 @@ body:
     id: output
     attributes:
       label: Commands and their output
-      description: For example `status`, `dtc`, and `live`, with the same --profile each time. Do not use --show-identity.
+      description: Best the text of `argamak report`. Add the output of other commands if it helps, never with --show-identity.
       render: text
     validations:
       required: true

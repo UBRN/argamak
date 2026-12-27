@@ -7,7 +7,7 @@ here; their licences come with their crates.
 
 - Project: https://github.com/SenseiIssei/Caruspex
 - File: `crates/caruspex-link/src/ble_profile.rs`, commit `ffdb09a6bd`
-- Ported into: `src/ble.rs` (the GATT profiles of known adapters and the rule that recognises an adapter by its name)
+- Ported into: `src/link/ble.rs` (the GATT profiles of known adapters and the rule that recognises an adapter by its name)
 - Changes: only the listed characteristics of a profile count, with no fallback to other ones or to unknown services
 
 ```
@@ -33,3 +33,31 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## PSA-RE
+
+- Project: https://github.com/prototux/PSA-RE
+- File: `sandbox/uds_auth_algorithm.c`, commit `b4f092cdd1`
+- Used in: `src/car/seed_key.rs` and `src/link/sim/psa.rs`, the answer to a security seed: the constants and the order
+  of the steps
+- Changes: written again in Rust, twice and apart from each other; test vectors were calculated with the C function
+- Also from this project: the facts in `knowledge/psa/aee2010.toml` and `knowledge/never-changed.toml` that name it as
+  their source, said in our own words
+
+```
+Copyright 2020 prototux
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+The text of the licence is in [licences/Apache-2.0.txt](licences/Apache-2.0.txt).

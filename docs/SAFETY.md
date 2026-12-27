@@ -10,16 +10,19 @@ proof that a car is safe to drive.
 
 ## What it refuses, and why
 
-Argamak cannot change a car. One short list in the code ([src/guard.rs](../src/guard.rs)) decides what may be sent:
-read fault codes, read current values, read one identifier, and switch between the normal and the extended
+Argamak cannot change a car. One short list in the code ([src/car/guard.rs](../src/car/guard.rs)) decides what may be
+sent: read fault codes, read current values, read one identifier, and switch between the normal and the extended
 diagnostic session. Anything else is refused before a byte leaves the computer.
+
+It can change settings of its **simulator**. Those requests are a type of their own, and only the simulator has a
+function that takes them. No option, setting or argument sends one to a serial port or Bluetooth.
 
 | Not possible | Why |
 |---|---|
 | Clearing fault codes | It removes the record of what went wrong, and inspection readiness results with it |
-| Changing settings, coding, programming | A wrong value can switch off a function or leave a unit dead. Changing settings on the simulator only is planned; today there is no write at all |
+| Changing settings, coding, programming | A wrong value can switch off a function or leave a unit dead. It works on the simulator only |
 | Resets, routines, actuator tests | They make the car do something |
-| Security access, keys, PINs, immobiliser, mileage | A reader does not need them, and mistakes or misuse cost dearly |
+| Security access, keys, PINs, immobiliser, mileage | A reader does not need them, and mistakes or misuse cost dearly. Only the simulated units can be unlocked, for comfort settings |
 | Sending your own request or adapter command | It would go around the list |
 | Reading any identifier on Volvo SPA modules | Such a read has [upset a driver assistance module](https://github.com/kylegordon/polestar4-doip) on a related car. Only a fixed list is read |
 | Scanning all modules | On related cars a scan that reached the brake module has raised warnings. You name one module |
@@ -27,13 +30,14 @@ diagnostic session. Anything else is refused before a byte leaves the computer.
 | Connecting on its own | A real car is used only when you name the port or the Bluetooth adapter |
 | Carrying on when in doubt | After a timeout or an adapter reset nothing more is sent on that connection |
 
-An assistant connected over MCP has the same limits. It also cannot change the target or unhide identity data.
+An assistant connected over MCP has the same limits. It also cannot change the target, unhide identity data, or
+apply a plan for the simulated car: that takes a person who types a phrase in a terminal.
 
 ## Reading is not the same as doing nothing
 
-Every read puts a request on the car's network. To read a module, Argamak may open an extended diagnostic session,
-also on a brake, airbag or steering module that refuses the first request. A control unit with a fault or unusual
-firmware can react to a request that is harmless elsewhere.
+Every read puts a request on the car's network. To read a module, Argamak may open an extended diagnostic session.
+It never does that on the brakes, the airbag or the steering: if one of them refuses, the refusal is the result. A
+control unit with a fault or unusual firmware can react to a request that is harmless elsewhere.
 
 ## Cars where even reading is risky
 
@@ -74,6 +78,17 @@ workshop, and tell them what you ran.
 - Codes are shown without their meaning. A person or an assistant who explains one can be wrong.
 - Hiding of the VIN and other identity data works by rules and can miss something. Read before you share.
 - A settings backup is a record of what was read. Argamak cannot restore it to a car.
+- A frame that lost a character is refused where the standard asks for full frames. Units outside standard OBD may cut
+  their frames short, and there a lost character can give a wrong value.
+
+## If changing a real car is ever opened
+
+That is a decision of its own, after reading has been confirmed on real cars. These are known to be missing:
+
+- PSA units keep a record of who coded them (zone 2901). A change without it stores a fault code (B1003). Argamak does
+  not write that record.
+- A snapshot restores settings. It cannot repair a unit that no longer answers. Counters and history cannot be undone.
+- Settings that need the same value in two units, such as the main beam assistant, cannot be changed one at a time.
 
 ## No warranty
 

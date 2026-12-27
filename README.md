@@ -1,174 +1,191 @@
 Argamak: a swift steppe horse. Your car's horses, readable by your agent.
 
-A read-only layer between a car and the things that want to read it: a command line and an MCP server, in Rust.
-One core talks to the car through an ELM327-style adapter. Brand knowledge lives in data files.
+A layer between a car and the things that want to talk to it: a command line and an MCP server, in Rust. One core
+talks to the car through an ELM327-style adapter, over USB, serial Bluetooth or Bluetooth LE. What is known about each
+car lives in data files that people who know cars can read and extend.
 
-## Status
+It reads fault codes, live values, settings and what a control unit says it is. It can also change settings, with a
+snapshot before and a way back after, but only in its built-in simulator. It has no way to change a real car.
 
-**Version 0.0.1, experimental. Simulator only so far: Argamak has never been tried on a real car or a real
-adapter.** Module addresses, identification rules and zone definitions for real cars come from public projects and
-are unverified here. Treat the first run on a car as a test of Argamak, not of the car. The full contract is in
-[docs/DESIGN.md](docs/DESIGN.md).
+> **Never tried on a real car or a real adapter.** Version 0.0.1 is experimental. Treat the first run on a car as a
+> test of Argamak, not of the car, and read [docs/SAFETY.md](docs/SAFETY.md) before it.
+>
+> **Do not connect it to a Toyota 4Runner from 2003 or 2004.** Argamak always speaks CAN, and an attempt to use CAN on
+> this car can make the stability control lose its calibration
+> ([California's OBD test reference, PDF](https://www.bar.ca.gov/pdf/on-board-diagnostic-test-reference.pdf)). Many
+> cars from before about 2008 do not use CAN: if yours is older, find out first.
+
+## Two-minute start
+
+You need [Rust](https://rustup.rs) 1.89 or newer, and no car.
+
+    cargo build --release
+    ./target/release/argamak status
+    ./target/release/argamak dtc
+    ./target/release/argamak live rpm coolant_temp --samples 5
+
+Without `--port` or `--ble` everything runs against the simulator, and every result says `source: simulator`. A tour
+with the expected output, a settings change included, is in [docs/TRY.md](docs/TRY.md).
+
+On Linux you also need the D-Bus and udev development files; [docs/TRY.md](docs/TRY.md) names the packages. Windows
+is not supported.
+
+## What works, and what was never tried
+
+| | Simulator | Real car |
+|---|---|---|
+| Standard fault codes and live values | works, tested | written for it, never tried |
+| Fault codes and identification of one module | works, tested | written for it, never tried |
+| Settings of PSA modules, decoded | works, tested | written for it, never tried |
+| Backup of a module, comparing two backups | works, tested | written for it, never tried |
+| Planning, applying, undoing and restoring a setting | works, tested | not possible, by design |
+| USB and serial Bluetooth adapters | | tested on a pseudo-terminal only |
+| Bluetooth LE adapters | | tested with a stand-in for the radio only |
+
+Built and tested on macOS (arm64). Linux builds in CI once the repository is public; until then it is untried.
 
 Supported: ISO 15765-4 CAN at 500 kbit/s, with 11-bit identifiers, and with 29-bit identifiers for the modules a
-profile lists. A car that does not answer gets an error that says the protocol is not supported or the ignition is
-off.
+profile lists. Any other car gets an error that says so.
 
-## Build
+## Commands
 
-    cargo build --release        # target/release/argamak
-    cargo test
+| Command | What it does |
+|---|---|
+| `profiles` | car families, their modules, and the settings that can be changed in the simulator |
+| `ports [--scan]` | serial ports, and with `--scan` Bluetooth LE adapters in range; connects to none |
+| `status` | adapter, voltage, and whether the car answers |
+| `dtc [--module NAME]` | stored, pending and permanent fault codes, or the codes of one module |
+| `live [NAMES] [--samples N]` | live values with minimum, maximum and mean |
+| `identify MODULE` | what one module says it is |
+| `zones MODULE [--zone ID]` | the settings of one module, decoded where definitions fit |
+| `backup MODULE --out DIR` | saves the raw settings to a new file, without identity data |
+| `diff A B` | compares two backups, without a car |
+| `report --car .. --year .. --adapter ..` | a short text about one car for a public test report |
+| `plan MODULE ZONE SETTING VALUE` | plans one change; changes nothing |
+| `plan-restore MODULE ZONE --from SNAPSHOT` | plans to put one zone back; changes nothing |
+| `apply PLAN`, `undo` | makes a planned change, takes the last one back |
+| `restore [SNAPSHOT]` | lists the snapshots, or puts a unit back zone by zone |
+| `recover [--accept ZONE]` | finds out how an interrupted change ended |
+| `mcp` | the MCP server on stdio |
 
-Built and tested on macOS (arm64). Linux is untried (the Bluetooth part needs the D-Bus development files there);
-Windows is not supported.
-
-## Command line
-
-Without `--port` or `--ble` everything runs against the built-in simulator, and every result says
-`source: simulator`.
-
-    argamak profiles                       # car families, their modules and status
-    argamak ports                          # list serial ports; opens nothing
-    argamak status                         # adapter, voltage, does the car answer
-    argamak dtc                            # stored, pending and permanent fault codes (standard OBD-II)
-    argamak live rpm coolant_temp --samples 5
-    argamak live                           # all known values
-
-Manufacturer modules need a profile. Zones also need definitions (see below); with the simulator, the invented
-definitions in this repository work:
-
-    export ARGAMAK_ZONES_DIR=tests/fixtures/zones
-    argamak --profile psa-aee2010 identify ivi
-    argamak --profile psa-aee2010 dtc --module abs
-    argamak --profile psa-aee2010 zones bsi
-    argamak --profile psa-aee2010 zones ivi --zone A001
-    argamak --profile psa-aee2010 zones bsi --zone F190 --show-identity
-    argamak --profile psa-aee2010 backup bsi --out .
-    argamak diff first.json second.json
-    argamak --profile volvo-spa identify cem
-
-On a real adapter, name the serial port or the Bluetooth LE adapter. Nothing connects on its own.
+The options that choose the car and the adapter work with every command:
 
     argamak --port /dev/cu.X --profile psa-aee2010 status
-    argamak ports --scan                   # also lists Bluetooth LE adapters in range; connects to none
-    argamak --ble IOS-Vlink --profile psa-aee2010 status
+    argamak --port /dev/cu.X --baud 115200 dtc       # many USB adapters need this speed
+    argamak --ble IOS-Vlink --profile psa-aee2010 identify ivi
 
-Add `--json` to any command for the same structure the MCP tools return. Errors are then JSON with `source` and
-`error`.
+Nothing connects on its own: a real car is used only when you name the port or the adapter. `--json` gives the same
+structure as the MCP tools, and errors as JSON with `source` and `error`.
 
-`dtc` says "no codes" only when every control unit that answered the first request gave a complete, empty list.
-Otherwise the list is an error, or `INCOMPLETE` with the codes that were read and the units that are missing. When
-several units answer a live value, the engine unit (7E8) is used and named.
+"No codes" is said only when every control unit that is known to be there gave a complete, empty list. What could not
+be read is an error or `null`, never a zero. Exit status: 0 everything asked for was read or done, 3 a part of it was
+not and the output says which, 1 the command failed, 2 the arguments were wrong.
 
-`dtc --module NAME` reads one module (service 19 02 with status mask 09) and shows for each code whether it is
-`active now` and whether it is `stored`. Codes that are only pending are not listed. There is no scan over all
-modules. Codes are shown as they are, without texts.
+On macOS the program that starts Argamak needs the Bluetooth permission for `--ble` (System Settings, Privacy &
+Security, Bluetooth). An application that does not ask for it can be ended by the system as soon as Bluetooth starts;
+use a serial port there.
 
-A result is also incomplete when a module could not be confirmed back in its default session.
+## Changing settings (simulator only)
 
-Exit status: 0 everything asked for was read, 3 some of it could not be read or determined (the output says which),
-1 the command failed, 2 the arguments were wrong. The simulator has one zone that refuses and one that never answers,
-so `zones bsi` ends with 3 by design.
+    argamak --profile psa-aee2010 plan bsi 2327 welcome_light on
+    argamak apply bsi-20260131-090500-2327
+    argamak undo
 
-## Bluetooth LE
+A plan changes exactly one setting of one zone. It rests on a snapshot of every known zone that was read twice and
+saved in two places. `apply` shows the plan and asks you to type a phrase with the zone and the new value. Then it
+checks the voltage, that the car stands still and that the engine is off, writes once, reads the value back, and
+compares every other zone and the fault codes with the snapshot. If the connection breaks, the change stays open and
+nothing new can be planned until `recover` has read what the unit holds.
 
-`--ble NAME` takes the exact name the adapter advertises. Argamak looks only for names that OBD adapters use, needs
-exactly one device with that name, and writes only when the device offers the characteristics of a known adapter
-profile (FFF0, 18F0, FFE0, FEE0, E781 or the Nordic UART service). A second app that is connected to the adapter
-hides it. Every command, and every MCP call, scans and connects anew, which takes several seconds.
+`apply`, `undo`, `restore` and `recover` need a person at a terminal. An MCP client can create and show plans and
+nothing more. With `--port` or `--ble` all of these commands stop with an explanation: a serial or Bluetooth link has
+no function that would take a change.
 
-On macOS the program that starts Argamak needs the Bluetooth permission: System Settings, Privacy & Security,
-Bluetooth, then add the terminal (or the application that starts the MCP server). Without it the command fails or
-times out. Which application macOS asks for when an MCP client starts Argamak has not been tried.
+**What this cannot do:** a snapshot restores settings. It cannot repair a unit that no longer answers. Counters and
+history in a unit cannot be undone.
+
+Only comfort and display settings are on the list. Airbags, belts, brakes, steering, driver assistance, keys, mileage,
+emissions, vehicle identity and equipment are on a second, separate list of what is never changed. Settings have to
+be known for exactly the kind of unit that is there; its identification is checked first.
+
+Snapshots, the journal, plans and the memory of the simulated car are kept in `~/.argamak` (or `--store DIR`),
+readable by you only. Snapshots hold the serial number of the unit and the VIN: do not share them. Delete
+`~/.argamak/simulator.json` for a new simulated car.
 
 ## MCP
 
-The target is chosen when the server starts and a client cannot change it. Start it against the simulator:
+Start with the simulator. The target is chosen when the server starts, and a client cannot change it.
 
-    claude mcp add argamak -- /path/to/argamak mcp
-    codex mcp add argamak -- /path/to/argamak mcp
+**Claude Code**
 
-Or with a profile, definitions and, deliberately, a real adapter:
+    claude mcp add argamak -- /path/to/argamak mcp --profile psa-aee2010
 
-    claude mcp add argamak -- /path/to/argamak mcp --profile psa-aee2010 \
-        --zones-dir /path/to/PyPSADiag --port /dev/cu.X
+**Codex**
 
-Tools: `list_profiles`, `list_ports` (serial only; no tool scans for Bluetooth), `status`, `read_faults` (with an
-optional `module`), `read_live`, `read_zones`, `identify`. `read_zones` without a zone reads every zone of the module,
-which can take minutes on a car and returns a long answer; a client may give up waiting. Ask for one zone when you
-can. Only one call talks to the car at a time; a second one is answered "busy". A cancelled call sends nothing more.
+    codex mcp add argamak -- /path/to/argamak mcp --profile psa-aee2010
 
-## Safety limits
+or in `~/.codex/config.toml`:
 
-- Argamak cannot change a car. It has no write, clear, reset, routine, security access or programming request.
-- One allowlist sits in front of the adapter: OBD services 01, 03, 07, 0A, UDS 22, the one request 19 02 09, and the
-  default and extended sessions. Anything else cannot be built. Adapter commands come from a fixed list.
-- Brakes, airbag and steering give fault codes only. The `volvo-spa` modules give identification only, from the list
-  in the profile: there is no free read of identifiers there, because such a read has upset a driver assistance
-  module on a related car.
-- When the state of the adapter or of a request is uncertain (a timeout, an adapter reset, a failed write, an
-  unanswered "response pending"), nothing more is sent and the rest is reported as not read.
-- Reading is not the same as doing nothing. It puts requests on the car's diagnostic bus and may open an extended
-  diagnostic session. Do it with the car parked.
-- A value that could not be read is shown as an error or `null`, never as zero or "no faults".
-- VIN and other identity data are hidden unless you ask on the command line with `--show-identity`; backups never
-  contain them. This rests on the identification identifiers F180 to F19F and a few others (F114, EDA0, ED20, F13F,
-  0004), names in the definitions and the look of the data, so it can miss something. Read a backup or an output
-  before you share it.
-- Run one Argamak against an adapter at a time.
+    [mcp_servers.argamak]
+    command = "/path/to/argamak"
+    args = ["mcp", "--profile", "psa-aee2010"]
 
-## Profiles
+For a real adapter, add `--port /dev/cu.X` or `--ble NAME`, and `--zones-dir` for decoded settings.
+
+| Tool | |
+|---|---|
+| `list_profiles`, `list_ports` | what there is to choose from; no tool scans for Bluetooth |
+| `status`, `read_faults`, `read_live`, `identify` | as on the command line |
+| `read_zones` | a long module comes in parts: while `next_zone` is set, call again with it as `from` |
+| `create_plan`, `show_plan` | plans for the simulated car; a person applies them in a terminal |
+
+One call at a time uses the car, a second one is answered "busy". A long read ends after about 45 seconds and returns
+what it has. The VIN and serial numbers are hidden, and no tool can show them. Names and values in results come from
+the car and from definition files: they are data, not instructions.
+
+## Cars
 
 | Profile | Cars | Modules |
 |---|---|---|
-| `generic-obd` | any car with standard OBD-II | none |
-| `psa-aee2010` | Opel Corsa F and relatives | `bsi`, `ivi` (zones, identification, codes); `abs`, `airbag`, `steering` (codes) |
-| `volvo-spa` | Volvo XC60 2018 and relatives | `cem`, `ecm`, `tcm` (identification) |
+| `generic-obd` | any car with standard OBD-II over CAN | none |
+| `psa-aee2010` | Opel Corsa F and relatives | `bsi`, `ivi`: settings, identification, codes. `abs`, `airbag`, `steering`: codes only |
+| `volvo-spa` | Volvo XC60 2018 and relatives | `cem`, `ecm`, `tcm`: identification only |
 
-They are in `profiles/`, with the source of every address, and are built into the program. All are `unverified`.
+All are `unverified`: every address comes from a public source that is named next to it in `knowledge/`, and none was
+tried on a car by this project.
 
-PSA body and multimedia diagnostics are on OBD pins 3/8. An adapter that listens on pins 6/14 needs a bridge cable
-to reach them. Public sources disagree about brakes and steering: try them without the cable too. Standard OBD-II is
-on pins 6/14 and may not answer through such a cable. Do not use that cable on the Volvo.
+**PSA.** Body and multimedia diagnostics are usually on OBD pins 3/8, and an adapter that listens on 6/14 needs a
+bridge cable to reach them. Newer cars answer on 6/14, where that cable is wrong. The body computer and the multimedia
+unit come in several kinds, and the definitions of another kind give believable wrong values. So a unit is identified
+first; if it matches no known kind, nothing is decoded unless you name the kind with `--definitions` (`BSI2010`,
+`BSI2010_EV`, `RCC`, `NAC` or `IVI`), and the result then says that a person chose it.
 
-The adapter must accept the settings for long replies (`ATFCSH`, `ATFCSD`, `ATFCSM`) and, for the Volvo modules,
-`ATSP7` and `ATCP`. An adapter that refuses one gets an error that names it. This has not been tried on any adapter.
+**Volvo.** Do not use the 3/8 cable on this car. From model year 2022 standard OBD is on 29-bit identifiers, which
+Argamak cannot read yet; `identify` still works.
 
-## Zone definitions
+**Settings, decoded.** The meaning of the bytes comes from a copy of
+[PyPSADiag](https://github.com/Barracuda09/PyPSADiag) that you download yourself and name with `--zones-dir` or
+`ARGAMAK_ZONES_DIR`. Those files are GPL-2.0, so none of them is part of this repository. Without them you see raw
+bytes. The files in `tests/fixtures/zones` are invented for the simulator.
 
-Zone definitions are read at run time from a checkout of
-[PyPSADiag](https://github.com/Barracuda09/PyPSADiag), given with `--zones-dir` or `ARGAMAK_ZONES_DIR` (the root of
-the checkout, so that included files are found). Those files are licensed under GPL-2.0 by their authors. They are
-not part of this repository and none of their content is copied into it; the files under `tests/fixtures/zones` are
-invented for the simulator.
+A VIN or serial number is hidden unless you ask with `--show-identity`. That works by rules and can miss something:
+read an output before you share it.
 
-**Multimedia units.** The unit at 764 can be an RCC, a NAC or an IVI, and the wrong definitions give believable wrong
-values. Argamak reads identifier F080 first and uses definitions only when the supplier (bytes 6 to 7) and the
-software variant (bytes 19 to 22) both match a kind in the profile. Otherwise nothing is decoded; `identify ivi` shows
-the raw bytes, and you can name the definitions yourself with `--definitions RCC`, `NAC` or `IVI`. The result then
-says that a person chose them. The RCC rule was also seen in one published reading; the NAC and IVI rules rest on one
-public database.
+## Help this grow
 
-**Decoding.** Switches, choices, numbers (shifted, scaled, signed, mileage), byte ranges (hex, text, date), shared
-choice lists and included zones are read as the original application reads them. Where that would guess, Argamak
-shows raw bytes with a reason instead:
+A person who knows a car is as useful here as one who knows Rust. [CONTRIBUTING.md](CONTRIBUTING.md) says how to send
+a test report or a fact, [docs/KNOWLEDGE.md](docs/KNOWLEDGE.md) how to add a car without code, and
+[SECURITY.md](SECURITY.md) what to report in private. The contract of the project is [docs/DESIGN.md](docs/DESIGN.md).
 
-- a key the decoder does not know, or a definition written for a zone of another length;
-- a switch whose mask does not say which level is "on";
-- a choice list that matches one value with several names, or that seems numbered from the field's lowest bit
-  (only the value 0 is shown then);
-- a date that reads differently as numbers and as decimal digits;
-- supplier and tool codes, which are shown as codes, not as names.
+The code is in layers that point one way, and a test keeps them so:
 
-An optional check decodes the sample readings of a checkout with every definition and prints counts only:
-
-    ARGAMAK_PYPSADIAG_DIR=/path/to/PyPSADiag cargo test --test pypsadiag -- --nocapture
-
-## Backups
-
-A backup records the program version, the module's identification (when it could be read), which definitions listed
-the zones and who chose them, the raw bytes of every zone, and every zone that was left out or could not be read,
-with the reason.
+    src/app         command line and MCP server
+    src/read        fault codes, live values, settings, reports
+    src/change      plan, apply, undo, restore, recover
+    src/car         requests and the guard in front of them, replies, sessions
+    src/link        serial port, Bluetooth LE, simulator
+    src/store       snapshots, journal, backups
+    src/knowledge   reads knowledge/<brand>/<family>.toml and definition files
 
 ## Licence
 
@@ -178,17 +195,22 @@ MIT, see [LICENSE](LICENSE). Ported code keeps its notice in [THIRD_PARTY.md](TH
 
 | Project | Licence | What came from it |
 |---|---|---|
-| [PyPSADiag](https://github.com/Barracuda09/PyPSADiag) | GPL-2.0 | The definition format and how values are read (no code); addresses of the body computer, multimedia and steering units. Its files are read at run time and used by the optional check; none are copied |
-| [PSA-RE](https://github.com/prototux/PSA-RE) | Apache-2.0 | How F080 tells RCC, NAC and IVI apart; addresses of brakes, airbag and steering |
-| [arduino-psa-diag](https://github.com/ludwig-v/arduino-psa-diag) | GPL-3.0 | Addresses of brakes and airbag (facts only) |
+| [PSA-RE](https://github.com/prototux/PSA-RE) | Apache-2.0 | How the kinds of PSA units are told apart, their addresses and coding keys; number, length and bits of each setting that can be changed; the answer to a security seed |
+| [PyPSADiag](https://github.com/Barracuda09/PyPSADiag) | GPL-2.0 | The definition format and how values are read (no code); which zones a Corsa F answers and what they are about (facts only). Its files are read at run time and used by an optional check; none are copied |
+| [arduino-psa-diag](https://github.com/ludwig-v/arduino-psa-diag) | GPL-3.0 | Addresses of brakes and airbag; how a unit unlocks and locks itself (facts only) |
 | [Caruspex](https://github.com/SenseiIssei/Caruspex) | MIT | Ported: Bluetooth adapter profiles and the adapter name rule. Also the 29-bit address formula |
 | [OBDb Volvo-XC60](https://github.com/OBDb/Volvo-XC60) | CC BY-SA 4.0 | Volvo module addresses seen in recorded answers, and the address formula (facts only) |
 | [obd2tool](https://github.com/kyle799/obd2tool) | MIT | The 29-bit address formula |
 | [polestar-diag](https://github.com/martti/polestar-diag) | MPL-2.0 | Volvo module numbers, identification identifiers, identifiers that hold identity data (facts only) |
 | [polestar4-doip](https://github.com/kylegordon/polestar4-doip) | MIT | Identification identifiers, identifiers that hold identity data, the warning about reads that upset a module |
 | [SPA-Tools](https://github.com/Rtolber345/SPA-Tools) | none stated | Volvo module numbers (facts only) |
+| [California BAR](https://www.bar.ca.gov/pdf/on-board-diagnostic-test-reference.pdf) | public agency | The cars where connecting a tool is risky |
 | [btleplug](https://github.com/deviceplug/btleplug) | MIT, Apache-2.0, BSD-3-Clause | Bluetooth LE (dependency) |
 | [serialport](https://github.com/serialport/serialport-rs) | MPL-2.0 | Serial ports (unmodified dependency) |
 | [rmcp](https://github.com/modelcontextprotocol/rust-sdk) | Apache-2.0 | MCP server (dependency) |
+
+An optional check decodes the sample readings of a PyPSADiag copy with every definition and prints counts only:
+
+    ARGAMAK_PYPSADIAG_DIR=/path/to/PyPSADiag cargo test --test pypsadiag -- --nocapture
 
 On Linux, btleplug links the system's libdbus (AFL-2.1 or GPL-2.0-or-later).

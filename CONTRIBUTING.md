@@ -33,10 +33,13 @@ No one has tried Argamak on a real car yet. A report that says "it did not conne
 
 1. Read [docs/SAFETY.md](docs/SAFETY.md), including the list of cars you should not connect to.
 2. Run `status` first. Go on only if it looks right.
-3. Run `dtc` and `live`, and for a car with a profile `identify` and `dtc --module` as the README shows.
-4. Open a "car test report" issue and paste the output.
+3. Let Argamak write the report. It tries what can be read and says what answered and what did not, without values,
+   fault codes or identity data. Name the modules you want to be asked; there is no scan:
 
-A command that writes the report for you (`argamak report`) is planned. Until then you copy the output by hand.
+        argamak --port /dev/cu.X --profile psa-aee2010 report \
+            --car "Opel Corsa F" --year 2021 --adapter "name on the adapter" --module bsi
+
+4. Read the text, open a "car test report" issue and paste it. Say what you compared it with.
 
 ## Privacy
 
@@ -65,7 +68,9 @@ You need Rust 1.89 or newer. On Debian or Ubuntu also `pkg-config`, `libdbus-1-d
 
 - A bug fix or a change of behaviour starts with a test that fails for that reason. Then make it pass.
 - Tests use the simulator and invented data. A test never opens a serial or Bluetooth device.
-- One subject per file, names a car owner would recognise, comments that say why.
+- One subject per file, names a car owner would recognise, comments that say why. A file stays below about 400 lines
+  without its tests.
+- The layers point one way (see the README). `tests/layers.rs` fails when one reaches upward.
 - An error tells the person what to do next.
 - No code for features that do not exist yet.
 
@@ -75,8 +80,8 @@ You need Rust 1.89 or newer. On Debian or Ubuntu also `pkg-config`, `libdbus-1-d
    advisory check.
 2. A maintainer reads the change: does the test fail without it, is every new source named and allowed, is any
    identity data in it, do the docs still tell the truth.
-3. Changes to what may be sent to a car (the guard, adapter commands, transports, profiles) and to what is hidden
-   get the closest reading. Expect questions about the source and about what happens when the reply is damaged or
+3. Changes to what may be sent to a car (the guard, adapter commands, links, knowledge files, the list of what is
+   never changed) and to what is hidden get the closest reading. Expect questions about the source and about what happens when the reply is damaged or
    never comes.
 
 A car fact is merged as `unverified` until a test report confirms it on a real car.
