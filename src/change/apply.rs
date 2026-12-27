@@ -47,8 +47,11 @@ pub fn apply(
     let mut outcome = Outcome::new(&entry, sent);
     // After a lost connection nothing more is sent, not even a question.
     let read = link.and_then(|()| read_back(unit, &entry, &mut outcome));
+    // Both readings used one list of zones, so a zone that only the second one has is a surprise.
+    let zones = before.zones.keys().copied().chain(unit.zones()).collect();
+    let nothing = BTreeSet::new();
     let read =
-        read.and_then(|()| compare_rest(unit, &before, rules, &BTreeSet::new(), &mut outcome));
+        read.and_then(|()| compare_rest(unit, &before, zones, rules, &nothing, &mut outcome));
     outcome.lost = read.err();
     record(vault, outcome, &[ChangeState::Verified])
 }
@@ -173,17 +176,17 @@ pub(super) fn read_back(
     Ok(())
 }
 
-/// Compares all other zones, also those that the snapshot does not have, and then the fault codes.
+/// Compares `zones` except the changed one with the snapshot, and then the fault codes.
 pub(super) fn compare_rest(
     unit: &mut dyn Unit,
     before: &Snapshot,
+    mut zones: BTreeSet<ZoneId>,
     rules: &Rules,
     accepted: &BTreeSet<ZoneId>,
     outcome: &mut Outcome,
 ) -> Result<(), LinkLost> {
-    let mut others: BTreeSet<ZoneId> = before.zones.keys().copied().chain(unit.zones()).collect();
-    others.remove(&outcome.zone);
-    for zone in others {
+    zones.remove(&outcome.zone);
+    for zone in zones {
         let now = unit.read(zone)?;
         let listed = rules.volatile.contains(&zone);
         match compare(before.zones.get(&zone), Some(&now), listed) {
@@ -207,6 +210,8 @@ pub(super) fn record(
 ) -> Result<Outcome, Failure> {
     let state = outcome.state();
     outcome.unrecorded = vault.mark(state).err();
+    // A mark that failed may still have reached one of the two copies, and then it counts.
+    outcome.in_one_copy = outcome.unrecorded.is_some() && matches!(vault.open_change(), Ok(None));
     if outcome.unrecorded.is_none() && wanted.contains(&state) {
         Ok(outcome)
     } else {

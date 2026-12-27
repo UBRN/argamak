@@ -138,8 +138,8 @@ fn settle_change(
             (settled.state, settled.text) = (done.state, done.text);
             settled.notes = done.notes;
         }
-        // Nothing can prove it any more, so a person may close it on their own word.
-        Err(reason) if shop.is_unprovable()? => {
+        // It was looked at and nothing can prove it, so a person may close it on their own word.
+        Err(reason) if shop.needs_a_word()? => {
             person.tell(&reason);
             shop.close_unknown(&ask(person, &closing_phrase(open.zone_id))?)?;
             settled.state = "closed without proof";

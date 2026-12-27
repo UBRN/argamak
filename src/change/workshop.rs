@@ -27,6 +27,8 @@ pub struct Workshop {
     config: Config,
     pub(super) disk: Disk,
     links: Links,
+    /// What `recover` found out about the open change, if it looked.
+    pub(super) looked: Option<Outcome>,
 }
 
 /// An open unit with everything a step needs.
@@ -39,6 +41,10 @@ pub(super) struct Bench<'a> {
 const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const NOTHING_TYPED: &str = "nothing was typed, so nothing was changed";
+
+/// Outcomes for the log of an attempt that did not get to one.
+pub(super) const STARTED: &str = "started";
+const NOTHING_SENT: &str = "refused before anything was sent";
 
 pub(super) fn text(error: impl ToString) -> String {
     error.to_string()
@@ -59,15 +65,16 @@ impl Workshop {
             config,
             disk: Disk::new(store),
             links,
+            looked: None,
         })
     }
 
     /// Opens the unit, runs one step and leaves the unit as it was found. Gives the result of the
-    /// step with what else a person has to know.
+    /// step with what else a person has to know. An error means that the step did not even start.
     pub(super) fn at_unit<R>(
         &mut self,
         (profile, module): (&str, &str),
-        step: impl FnOnce(&mut Bench) -> R,
+        step: impl FnOnce(&mut Bench) -> Result<R, String>,
     ) -> Result<(R, Vec<String>), String> {
         // A plan names its own profile, whatever the program was started with.
         let config = Config {
@@ -102,7 +109,7 @@ impl Workshop {
             Err(silent) => vec![silent],
         };
         notes.extend(self.disk.take_notes());
-        Ok((result, notes))
+        Ok((result?, notes))
     }
 
     // ---- plans
@@ -115,7 +122,7 @@ impl Workshop {
             let context = bench.context()?;
             plan(&mut bench.unit, bench.disk, &bench.rules, &context, change).map_err(text)
         })?;
-        self.keep_plan(&planned?, notes)
+        keep_plan(&mut self.disk, &planned, notes)
     }
 
     /// Plans to put one zone back as it is in a snapshot.
@@ -131,20 +138,13 @@ impl Workshop {
             let from = Some(snapshot);
             restore_plans(&mut bench.unit, bench.disk, &bench.rules, &context, from).map_err(text)
         })?;
-        let restore = restore?;
         if let Some((_, reason)) = restore.not_planned.iter().find(|(id, _)| *id == zone) {
             return Err(reason.to_string());
         }
         let same =
             || format!("zone {zone:04X} is as it is in {snapshot}; there is nothing to put back");
         let plan = restore.plans.iter().find(|plan| plan.zone == zone);
-        self.keep_plan(plan.ok_or_else(same)?, notes)
-    }
-
-    fn keep_plan(&mut self, plan: &Plan, notes: Vec<String>) -> Result<PlanView, String> {
-        let wanted = format!("{}-{:04X}", plan.snapshot, plan.zone);
-        let name = self.disk.save_plan(&wanted, plan).map_err(text)?;
-        Ok(PlanView::new(&name, plan, notes))
+        keep_plan(&mut self.disk, plan.ok_or_else(same)?, notes)
     }
 
     /// A plan that was made before.
@@ -162,20 +162,18 @@ impl Workshop {
         let view = PlanView::new(name, &plan, Vec::new());
         let typed = approve(&view).ok_or(NOTHING_TYPED)?;
         let unit = (plan.unit.profile.as_str(), plan.unit.module.as_str());
-        let (applied, notes) = self.at_unit(unit, |bench| {
+        // Written first, so that a run that is killed leaves a line too.
+        self.log("apply", &plan, STARTED);
+        let worked = self.at_unit(unit, |bench| {
             let context = bench.context()?;
-            let unit = &mut bench.unit;
-            Ok::<_, String>(apply(
-                unit,
-                bench.disk,
-                &bench.rules,
-                &context,
-                &plan,
-                &typed,
-            ))
+            let (unit, rules) = (&mut bench.unit, &bench.rules);
+            Ok(apply(unit, bench.disk, rules, &context, &plan, &typed))
+        });
+        let (applied, notes) = worked.map_err(|reason| {
+            let notes = self.log("apply", &plan, NOTHING_SENT);
+            with_notes(reason, notes)
         })?;
-        let applied = applied?;
-        let notes = [notes, self.log("apply", &plan, &applied)].concat();
+        let notes = [notes, self.log("apply", &plan, outcome_word(&applied))].concat();
         finished(name, &plan, applied, notes)
     }
 
@@ -188,7 +186,7 @@ impl Workshop {
             let context = bench.context()?;
             undo(&mut bench.unit, bench.disk, &bench.rules, &context).map_err(text)
         })?;
-        let view = self.keep_plan(&planned?, notes)?;
+        let view = keep_plan(&mut self.disk, &planned, notes)?;
         match self.apply(&view.plan, approve) {
             Ok(done) => Ok(Applied {
                 notes: [view.notes, done.notes].concat(),
@@ -211,17 +209,8 @@ impl Workshop {
         &mut self,
         action: &'static str,
         plan: &Plan,
-        result: &Result<Outcome, Failure>,
+        outcome: &'static str,
     ) -> Vec<String> {
-        let outcome = match result {
-            Ok(outcome) => view::state_word(outcome.state()),
-            Err(Failure::Refused(_)) => "refused before anything was sent",
-            Err(Failure::Unsettled(_)) => "not settled",
-            Err(Failure::Ended(outcome)) => match outcome.state() {
-                ChangeState::Verified => "verified but not recorded",
-                other => view::state_word(other),
-            },
-        };
         let attempt = Attempt {
             at: now().unwrap_or_default(),
             action,
@@ -261,6 +250,31 @@ fn give_up(unit: ModuleUnit, reason: String) -> String {
     }
 }
 
+/// Keeps a plan, so that it can be shown and applied by the name in the result.
+pub(super) fn keep_plan(
+    disk: &mut Disk,
+    plan: &Plan,
+    notes: Vec<String>,
+) -> Result<PlanView, String> {
+    let wanted = format!("{}-{:04X}", plan.snapshot, plan.zone);
+    let name = disk.save_plan(&wanted, plan).map_err(text)?;
+    Ok(PlanView::new(&name, plan, notes))
+}
+
+/// How an attempt ended, for the log.
+pub(super) fn outcome_word(result: &Result<Outcome, Failure>) -> &'static str {
+    match result {
+        Ok(outcome) => view::state_word(outcome.state()),
+        Err(Failure::Refused(_)) => NOTHING_SENT,
+        Err(Failure::Unsettled(_)) => "not settled",
+        Err(Failure::Ended(outcome)) => match outcome.state() {
+            ChangeState::Verified if outcome.in_one_copy => "verified, recorded in one copy",
+            ChangeState::Verified => "verified but not recorded",
+            other => view::state_word(other),
+        },
+    }
+}
+
 /// A result for a person, or an error that says what is known.
 pub(super) fn finished(
     name: &str,
@@ -277,6 +291,6 @@ pub(super) fn finished(
     }
 }
 
-fn with_notes(reason: String, notes: Vec<String>) -> String {
+pub(super) fn with_notes(reason: String, notes: Vec<String>) -> String {
     [vec![reason], notes].concat().join(" Note: ")
 }

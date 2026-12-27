@@ -466,7 +466,7 @@ fn neither_the_log_nor_a_result_says_whose_car_it_is() {
     let plan = shop.plan("bsi", &light("on")).unwrap();
     let done = shop.apply(&plan.plan, &mut yes).unwrap();
     let log = all_text(&garage.0, "attempts.jsonl");
-    assert_eq!(log.lines().count(), 1);
+    assert_eq!(log.lines().count(), 2, "started, and how it ended");
     assert!(
         log.contains("\"verified\"") && log.contains("\"zone\":\"2327\""),
         "{log}"
@@ -537,4 +537,149 @@ fn a_damaged_copy_of_a_snapshot_is_reported_with_the_undo_that_used_the_other() 
     let back = garage.open().undo(&mut yes).unwrap();
     let told = back.notes.iter().any(|note| note.contains("damaged"));
     assert!(told, "{:?}", back.notes);
+}
+
+#[test]
+fn after_an_unclear_answer_nothing_more_is_sent() {
+    // Silence, an answer without its last byte, and an adapter that ran full.
+    for reply in ["NO DATA", "652 03 6E 23", "BUFFER FULL"] {
+        for command in ["2703", WRITE_LIGHT] {
+            let garage = Garage::new("unclear");
+            let plan = garage.open().plan("bsi", &light("on")).unwrap();
+            let (memory, log) = (garage.memory(), Log::default());
+            let seen = log.clone();
+            let links = move || {
+                let mut car = Simulator::with_memory(Some(memory.clone()))?.parked();
+                car.log_into(seen.clone());
+                car.answer(command, reply);
+                Ok(Box::new(car) as Box<dyn ChangeTransport>)
+            };
+            let mut shop =
+                Workshop::with_links(garage.config(), &garage.0, Box::new(links)).unwrap();
+            shop.apply(&plan.plan, &mut yes).unwrap_err();
+            let sent = log.lock().unwrap();
+            assert_eq!(sent.last().unwrap(), command, "{reply}");
+        }
+    }
+}
+
+const DOORS: u16 = 0x2353;
+
+/// The answer to the write was lost, and then the zone got a value that is neither old nor new.
+fn third_value(garage: &Garage) -> String {
+    let driver = change(DOORS, "selective_unlocking", "driver");
+    let plan = garage.open().plan("bsi", &driver).unwrap();
+    let (mut shop, _) = garage.spoiled(|car| car.hang("2E235301"));
+    shop.apply(&plan.plan, &mut yes).unwrap_err();
+    let memory = std::fs::read_to_string(garage.memory()).unwrap();
+    let front = memory.replace("\"01\"", "\"02\"");
+    assert_ne!(memory, front);
+    std::fs::write(garage.memory(), front).unwrap();
+    plan.snapshot
+}
+
+#[test]
+fn a_zone_with_a_third_value_is_closed_by_a_person_and_can_then_be_restored() {
+    let garage = Garage::new("third-value");
+    let snapshot = third_value(&garage);
+    let mut shop = garage.open();
+    let word = "close zone 2353 as unknown";
+    assert!(shop.close_unknown(word).is_err(), "nobody has looked yet");
+    let error = shop
+        .recover(&BTreeSet::new(), "recover zone 2353")
+        .unwrap_err();
+    assert!(error.contains("neither") && error.contains(word), "{error}");
+    assert!(shop.close_unknown("yes").is_err());
+    shop.close_unknown(word).unwrap();
+    assert!(shop.open_change().unwrap().is_none());
+    let done = shop.restore(&snapshot, &mut |_| {}, &mut yes).unwrap();
+    assert_eq!(done.applied.len(), 1, "{:?}", done.stopped);
+    assert_eq!(garage.holds("bsi", "2353"), "00");
+}
+
+#[test]
+fn recover_does_not_blame_zones_that_the_snapshot_never_held() {
+    let garage = Garage::new("more-zones");
+    let plan = garage.open().plan("bsi", &light("on")).unwrap();
+    let (mut shop, _) = garage.spoiled(|car| car.hang(WRITE_LIGHT));
+    shop.apply(&plan.plan, &mut yes).unwrap_err();
+    drop(shop);
+    let config = Config {
+        zones_dir: Some(common::fixtures()),
+        ..garage.config()
+    };
+    let mut shop = Workshop::open(config, &garage.0).unwrap();
+    let settled = recover(&mut shop).unwrap();
+    assert_eq!(settled.state, "verified");
+    assert!(settled.text.contains("not compared"), "{}", settled.text);
+}
+
+/// The zone of the light with five bytes, the last of them this one.
+fn long_light(last: &str) -> String {
+    format!("652 10 08 62 23 27 00 00 00\r652 21 00 {last} 00 00 00 00 00")
+}
+
+#[test]
+fn a_zone_of_another_length_is_not_put_back() {
+    let garage = Garage::new("other-length");
+    let answering = |last: &'static str| {
+        let memory = garage.memory();
+        let links = move || {
+            let mut car = Simulator::with_memory(Some(memory.clone()))?.parked();
+            car.answer("222327", &long_light(last));
+            Ok(Box::new(car) as Box<dyn ChangeTransport>)
+        };
+        Workshop::with_links(garage.config(), &garage.0, Box::new(links)).unwrap()
+    };
+    let speed = change(0x237A, "auto_lock_speed", "30");
+    let snapshot = answering("00").plan("bsi", &speed).unwrap().snapshot;
+    let done = answering("01")
+        .restore(&snapshot, &mut |_| {}, &mut yes)
+        .unwrap();
+    assert!(done.plans.is_empty());
+    let left = done.not_planned.iter().find(|left| left.zone == "2327");
+    let reason = &left.unwrap().reason;
+    assert!(reason.contains("another length"), "{reason}");
+}
+
+#[test]
+fn a_restore_gives_plans_that_exist_and_asks_for_the_new_value() {
+    let garage = Garage::new("restore-plans");
+    let plan = garage.open().plan("bsi", &light("on")).unwrap();
+    garage.open().apply(&plan.plan, &mut yes).unwrap();
+    let mut shop = garage.open();
+    let mut phrases = Vec::new();
+    let mut nobody = |plan: &PlanView| {
+        phrases.push(plan.phrase.clone());
+        None
+    };
+    let done = shop
+        .restore(&plan.snapshot, &mut |_| {}, &mut nobody)
+        .unwrap();
+    assert_eq!(phrases, ["change zone 2327 to 00"]);
+    assert_eq!(shop.show(&done.plans[0].plan).unwrap().new_bytes, "00");
+    shop.apply(&done.plans[0].plan, &mut yes).unwrap();
+    assert_eq!(garage.holds("bsi", "2327"), "00");
+}
+
+/// What happened to each attempt, from the log.
+fn logged_outcomes(garage: &Garage) -> Vec<String> {
+    let log = all_text(&garage.0, "attempts.jsonl");
+    let outcome = |line: &str| {
+        let line: serde_json::Value = serde_json::from_str(line).unwrap();
+        format!("{} {}", line["action"], line["outcome"]).replace('"', "")
+    };
+    log.lines().map(outcome).collect()
+}
+
+#[test]
+fn an_attempt_that_fails_while_the_unit_is_opened_is_in_the_log() {
+    let garage = Garage::new("attempts");
+    let plan = garage.open().plan("bsi", &light("on")).unwrap();
+    let (mut shop, _) = garage.spoiled(|car| car.answer("22F080", "NO DATA"));
+    shop.apply(&plan.plan, &mut yes).unwrap_err();
+    assert_eq!(
+        logged_outcomes(&garage),
+        ["apply started", "apply refused before anything was sent"]
+    );
 }

@@ -80,8 +80,8 @@ pub enum Refusal {
     NoOriginal,
     #[error("no change is open, so there is nothing to close")]
     NothingOpen,
-    #[error("snapshot {0} is not lost; run recover, which can still find out what the unit holds")]
-    SnapshotNotLost(String),
+    #[error("run recover first; it can still find out what the unit holds")]
+    NotLookedAt,
 }
 
 /// Everything except a proven and recorded result.

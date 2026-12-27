@@ -3,7 +3,7 @@
 
 use super::snapshot::{Difference, bytes, compare, identify, keep, load, take};
 use super::{Context, PLAN_SECONDS, Refusal, Rules, Unit, Vault, WHOLE_ZONE};
-use crate::common::ZoneId;
+use crate::common::{ZoneId, hex};
 use crate::knowledge::Field;
 use crate::store::{Plan, Snapshot};
 use std::collections::BTreeSet;
@@ -24,8 +24,12 @@ pub struct Restore {
     pub not_planned: Vec<(ZoneId, Refusal)>,
 }
 
-/// What a person must type to apply this plan. Without spaces at the end, which a person cannot see.
+/// What a person must type to apply this plan: the zone and the new value. Without spaces at the end, which a person
+/// cannot see.
 pub fn phrase(plan: &Plan) -> String {
+    if plan.field == WHOLE_ZONE {
+        return format!("change zone {:04X} to {}", plan.zone, hex(&plan.new));
+    }
     format!(
         "change zone {:04X} {} to {}",
         plan.zone, plan.field, plan.new_choice
@@ -176,6 +180,11 @@ fn build(
     check_zone(rules, zone)?;
     let old = bytes(before, zone)?;
     let (old_choice, new) = if change.field == WHOLE_ZONE {
+        // The settings of another layout mean nothing here, and a longer zone could not even be sent.
+        let known = |field: &Field| field.zone == zone && field.zone_length == old.len();
+        if !rules.fields.iter().any(known) {
+            return Err(Refusal::OtherLayout(zone));
+        }
         let source = load(vault, &change.choice, &before.unit, before.simulated)?;
         (name.to_owned(), bytes(&source, zone)?.to_vec())
     } else {

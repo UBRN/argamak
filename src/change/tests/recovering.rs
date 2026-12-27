@@ -20,6 +20,32 @@ fn try_recover(
     recover(unit, vault, rules, &at(5000, "unused"), &BTreeSet::new())
 }
 
+/// What a run found out that did not settle the change.
+fn ended<T>(result: Result<T, Failure>) -> Outcome {
+    match error(result) {
+        Failure::Ended(outcome) => *outcome,
+        other => panic!("not looked at: {other}"),
+    }
+}
+
+/// Only an answer of the unit lets a person close the change, not a connection that broke.
+#[test]
+fn a_change_is_not_closed_when_the_unit_could_not_be_read() {
+    let (mut unit, mut vault) = open(ChangeState::Intended);
+    let typed = closing_phrase(LIGHTS);
+    unit.fail_at = Some((1, When::Before));
+    let looked = ended(try_recover(&mut unit, &mut vault, &rules()));
+    assert_eq!(
+        close_unknown(&mut vault, &looked, &typed),
+        Err(Refusal::NotLookedAt)
+    );
+    unit.reconnect();
+    unit.set(LIGHTS, &[0x00, 0x00]);
+    let looked = ended(try_recover(&mut unit, &mut vault, &rules()));
+    assert_eq!(close_unknown(&mut vault, &looked, &typed), Ok(()));
+    assert_eq!(vault.last_state(), Some(ChangeState::ClosedUnknown));
+}
+
 #[test]
 fn nothing_open_means_nothing_to_do() {
     let (mut unit, mut vault, _, _) = planned();
@@ -243,32 +269,35 @@ fn recover_shows_fault_codes_that_came_since_the_snapshot() {
 fn a_change_without_any_snapshot_left_is_closed_only_by_the_typed_phrase() {
     let (mut unit, mut vault) = open(ChangeState::Intended);
     let copy = vault.snapshots.remove("s1").unwrap();
-    let text = error(try_recover(&mut unit, &mut vault, &rules())).to_string();
+    let looked = ended(try_recover(&mut unit, &mut vault, &rules()));
+    let text = looked.to_string();
     assert!(text.contains("\"close zone 2100 as unknown\""), "{text}");
 
     for typed in ["", "yes", "close zone 2101 as unknown"] {
         let phrase = "close zone 2100 as unknown".to_owned();
         assert_eq!(
-            close_unknown(&mut vault, typed),
+            close_unknown(&mut vault, &looked, typed),
             Err(Refusal::Phrase(phrase))
         );
     }
     let typed = closing_phrase(LIGHTS);
     // One copy is back: then the unit can answer, and nobody has to guess.
     vault.snapshots.insert("s1".into(), copy);
-    let refused = close_unknown(&mut vault, &typed);
-    assert_eq!(refused, Err(Refusal::SnapshotNotLost("s1".into())));
+    let refused = close_unknown(&mut vault, &looked, &typed);
+    assert_eq!(refused, Err(Refusal::NotLookedAt));
     vault.snapshots.clear();
     for step in ["open", "lost", "mark"] {
         vault.fail = Some((step, 0, false));
-        assert!(close_unknown(&mut vault, &typed).is_err());
+        assert!(close_unknown(&mut vault, &looked, &typed).is_err());
         vault.works_again();
     }
     assert_eq!(vault.last_state(), Some(ChangeState::Unknown));
 
-    assert_eq!(close_unknown(&mut vault, &format!("{typed}\n")), Ok(()));
+    let done = close_unknown(&mut vault, &looked, &format!("{typed}\n"));
+    assert_eq!(done, Ok(()));
     assert_eq!(vault.last_state(), Some(ChangeState::ClosedUnknown));
-    assert_eq!(close_unknown(&mut vault, &typed), Err(Refusal::NothingOpen));
+    let again = close_unknown(&mut vault, &looked, &typed);
+    assert_eq!(again, Err(Refusal::NothingOpen));
     // It was never verified, so there is nothing to undo.
     let context = at(5010, "s2");
     assert_eq!(

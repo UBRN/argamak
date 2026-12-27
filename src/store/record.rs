@@ -86,7 +86,7 @@ pub enum ChangeState {
     NotChanged,
     /// The unit could not be read, or holds something that is neither old nor new.
     Unknown,
-    /// Closed by a person without proof, because the snapshot is lost. What the unit holds was not established.
+    /// Closed by a person without proof, because the snapshot is lost or the unit holds a third value.
     ClosedUnknown,
 }
 

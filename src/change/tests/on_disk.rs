@@ -215,20 +215,20 @@ fn a_change_whose_snapshot_is_lost_is_closed_by_a_person_and_never_forgotten() {
     let place = Place::new();
     let (mut unit, mut disk) = unanswered(&place);
     let typed = closing_phrase(LIGHTS);
-    let not_lost = Refusal::SnapshotNotLost("s2".into());
-    assert_eq!(close_unknown(&mut disk, &typed), Err(not_lost));
-
     place.lose("s1");
     place.lose("s2");
-    let text = error(settle(&mut unit, &mut disk)).to_string();
+    let Failure::Ended(looked) = error(settle(&mut unit, &mut disk)) else {
+        panic!("not looked at");
+    };
+    let text = looked.to_string();
     assert!(text.contains("holds the new value"), "{text}");
     assert!(text.contains(&typed), "{text}");
-    assert!(close_unknown(&mut disk, "yes").is_err());
+    assert!(close_unknown(&mut disk, &looked, "yes").is_err());
     drop(disk);
     let mut disk = place.start();
     assert!(good(disk.open_change()).is_some());
 
-    good(close_unknown(&mut disk, &typed));
+    good(close_unknown(&mut disk, &looked, &typed));
     drop(disk);
     let mut disk = place.start();
     assert!(good(disk.open_change()).is_none());

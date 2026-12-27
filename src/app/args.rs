@@ -110,7 +110,8 @@ pub enum Command {
         /// Name of the plan, as `plan` printed it
         plan: String,
     },
-    /// Take the last change back (simulator only, a person at a terminal)
+    /// Take the last change back (simulator only, a person at a terminal). When
+    /// that was an undo, it is made again; `restore` goes further back
     Undo,
     /// Put a unit back as it is in a snapshot, zone by zone (simulator only, a
     /// person at a terminal). Without a name: list the snapshots

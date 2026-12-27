@@ -49,8 +49,12 @@ pub struct Outcome {
     pub lost: Option<LinkLost>,
     /// The snapshot could not be loaded, so no other zone was compared. The change then stays open.
     pub no_snapshot: Option<VaultError>,
-    /// The state could not be recorded, so the journal entry is still open.
+    /// Zones that are known now and that the snapshot does not have, as when it was taken without definitions.
+    pub not_compared: usize,
+    /// The state could not be recorded as it should be.
     pub unrecorded: Option<VaultError>,
+    /// It did reach one copy of the journal, so the change is not open any more.
+    pub in_one_copy: bool,
 }
 
 impl Outcome {
@@ -67,7 +71,9 @@ impl Outcome {
             new_faults: None,
             lost: None,
             no_snapshot: None,
+            not_compared: 0,
             unrecorded: None,
+            in_one_copy: false,
         }
     }
 
@@ -88,6 +94,15 @@ impl fmt::Display for Outcome {
         self.say_held(f)?;
         self.say_others(f)?;
         self.say_faults(f)?;
+        if let Some(error) = &self.unrecorded
+            && self.in_one_copy
+        {
+            return write!(
+                f,
+                " This is recorded in one copy of the journal only ({error}). The change is not open any more. Solve \
+                 that; the next command then repairs the other copy."
+            );
+        }
         if let Some(error) = &self.unrecorded {
             return write!(
                 f,
@@ -174,6 +189,13 @@ impl Outcome {
                 zone_list(&self.volatile)
             )?;
         }
+        if self.not_compared > 0 {
+            write!(
+                f,
+                " Zones that the snapshot does not have, so they were not compared: {}.",
+                self.not_compared
+            )?;
+        }
         Ok(())
     }
 
@@ -236,7 +258,10 @@ impl Outcome {
             ),
             Holds::Neither | Holds::NotRead => write!(
                 f,
-                " If recover says the same again, the unit needs a workshop tool; take the snapshot along."
+                " If recover says the same again, a person can close the change there without proof by typing \"{}\"; \
+                 restore can then plan the way back to that snapshot. If that fails too, the unit needs a workshop tool; \
+                 take the snapshot along.",
+                closing_phrase(self.zone)
             ),
             Holds::Old => Ok(()),
         }

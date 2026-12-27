@@ -414,6 +414,15 @@ fn a_result_that_cannot_be_recorded_is_not_a_success() {
     .unwrap();
     assert_eq!(vault.last_state(), Some(ChangeState::Verified));
 
+    // The mark reached one of the two copies: the change is settled, and nobody is sent to recover.
+    let (mut unit, mut vault, plan, typed) = planned();
+    vault.fail = Some(("mark", 0, true));
+    let text = ended(try_apply(&mut unit, &mut vault, &plan, &typed)).to_string();
+    assert!(
+        text.contains("one copy") && !text.contains("still open"),
+        "{text}"
+    );
+
     // The unknown outcome cannot be recorded either.
     let (mut unit, mut vault, plan, typed) = planned();
     vault.fail = Some(("mark", 0, false));

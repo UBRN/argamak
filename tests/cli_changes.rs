@@ -193,8 +193,8 @@ fn a_person_finds_a_snapshot_and_restores_it() {
 
     let back = home.json(&["plan-restore", "bsi", "2327", "--from", &original]);
     assert_eq!(back["new_bytes"], "00");
-    let phrase = format!("change zone 2327 (whole zone) to {original}");
-    let (code, out, seen) = home.typed(&["restore", &original], &[&phrase]);
+    let phrase = "change zone 2327 to 00";
+    let (code, out, seen) = home.typed(&["restore", &original], &[phrase]);
     assert_eq!(code, Some(0), "{out}{seen}");
     assert!(
         seen.contains("2327") && out.contains("verified"),
@@ -300,4 +300,19 @@ fn a_change_without_its_snapshot_is_closed_on_a_persons_word() {
         "{seen}{out}"
     );
     home.plan("on");
+}
+
+#[test]
+fn a_mistyped_phrase_does_not_lead_to_closing_without_proof() {
+    let home = Home::new("typo");
+    let snapshot = interrupted(&home);
+    for side in ["first", "second"] {
+        let copy = home.0.join(format!("store/{side}/{snapshot}.snapshot"));
+        std::fs::remove_file(copy).unwrap();
+    }
+    let phrases = ["recover zone 2372", "close zone 2327 as unknown"];
+    let (code, out, seen) = home.typed(&["recover"], &phrases);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{seen}");
+    let refused = home.run(&["plan", "bsi", "2327", "welcome_light", "on"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("run recover"));
 }

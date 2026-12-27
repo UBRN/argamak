@@ -1,10 +1,13 @@
 //! Settling what an earlier run left open: a change whose end was never recorded, or a line of the
 //! journal that was cut off. Nothing here writes to a unit.
 
-use super::view::{OpenChange, Recovered};
-use super::workshop::{Workshop, finished, text};
-use super::{DISMISS_PHRASE, Failure, Refusal, Vault, close_unknown, recover, recovery_phrase};
+use super::view::{self, OpenChange, Recovered};
+use super::workshop::{STARTED, Workshop, finished, outcome_word, text, with_notes};
+use super::{
+    DISMISS_PHRASE, Failure, Refusal, Vault, close_unknown, needs_a_word, recover, recovery_phrase,
+};
 use crate::common::ZoneId;
+use crate::store::ChangeState;
 use std::collections::BTreeSet;
 
 impl Workshop {
@@ -32,14 +35,23 @@ impl Workshop {
             return Err(Refusal::Phrase(phrase).to_string());
         }
         let unit = (open.unit.profile.as_str(), open.unit.module.as_str());
-        let (settled, mut notes) = self.at_unit(unit, |bench| {
+        self.log("recover", &open, STARTED);
+        let worked = self.at_unit(unit, |bench| {
             let context = bench.context()?;
             let unit = &mut bench.unit;
-            Ok::<_, String>(recover(unit, bench.disk, &bench.rules, &context, accepted))
+            Ok(recover(unit, bench.disk, &bench.rules, &context, accepted))
+        });
+        let (settled, mut notes) = worked.map_err(|reason| {
+            let notes = self.log("recover", &open, "not settled");
+            with_notes(reason, notes)
         })?;
         let settled =
-            settled?.and_then(|outcome| outcome.ok_or(Failure::Unsettled(Refusal::NothingOpen)));
-        notes.extend(self.log("recover", &open, &settled));
+            settled.and_then(|outcome| outcome.ok_or(Failure::Unsettled(Refusal::NothingOpen)));
+        notes.extend(self.log("recover", &open, outcome_word(&settled)));
+        self.looked = match &settled {
+            Err(Failure::Ended(outcome)) => Some((**outcome).clone()),
+            _ => None,
+        };
         let applied = finished("", &open, settled, notes)?;
         Ok(Recovered {
             source: applied.source,
@@ -51,17 +63,24 @@ impl Workshop {
         })
     }
 
-    /// Whether the open change can never be proven, because every copy of its snapshot is lost.
-    pub fn is_unprovable(&self) -> Result<bool, String> {
-        match self.disk.open_change().map_err(text)? {
-            Some(open) => self.disk.snapshot_lost(&open.snapshot).map_err(text),
+    /// Whether `recover` looked at the open change and only the word of a person can close it.
+    pub fn needs_a_word(&self) -> Result<bool, String> {
+        match &self.looked {
+            Some(looked) => needs_a_word(&self.disk, looked).map_err(text),
             None => Ok(false),
         }
     }
 
     /// Closes such a change without proof, on the word of a person.
     pub fn close_unknown(&mut self, typed: &str) -> Result<(), String> {
-        close_unknown(&mut self.disk, typed).map_err(text)
+        let open = self.disk.open_change().map_err(text)?;
+        let (Some(open), Some(looked)) = (open, &self.looked) else {
+            return Err(Refusal::NotLookedAt.to_string());
+        };
+        close_unknown(&mut self.disk, looked, typed).map_err(text)?;
+        self.looked = None;
+        self.log("close", &open, view::state_word(ChangeState::ClosedUnknown));
+        Ok(())
     }
 
     pub fn damaged_lines(&self) -> Result<usize, String> {

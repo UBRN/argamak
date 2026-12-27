@@ -2,7 +2,7 @@
 
 use super::apply::{compare_rest, read_back, record};
 use super::snapshot::{identify, load, same_unit};
-use super::{Context, Failure, Outcome, Refusal, Rules, Sent, Unit, Vault};
+use super::{Context, Failure, Holds, Outcome, Refusal, Rules, Sent, Unit, Vault, VaultError};
 use crate::common::ZoneId;
 use crate::store::ChangeState;
 use std::collections::BTreeSet;
@@ -41,7 +41,13 @@ pub fn recover(
     let mut outcome = Outcome::new(&open, Sent::Earlier);
     let read = read_back(unit, &open, &mut outcome);
     let read = match &before {
-        Ok(before) => read.and_then(|()| compare_rest(unit, before, rules, accepted, &mut outcome)),
+        Ok(before) => {
+            // The list of known zones may have grown since, with definitions or with a new version.
+            let zones: BTreeSet<ZoneId> = before.zones.keys().copied().collect();
+            let known = unit.zones();
+            outcome.not_compared = known.iter().filter(|zone| !zones.contains(zone)).count();
+            read.and_then(|()| compare_rest(unit, before, zones, rules, accepted, &mut outcome))
+        }
         Err(_) => read,
     };
     outcome.lost = read.err();
@@ -67,13 +73,23 @@ pub fn closing_phrase(zone: ZoneId) -> String {
     format!("close zone {zone:04X} as unknown")
 }
 
-/// Closes the open change without proof. This is only for a change whose snapshot is lost for good, which would otherwise
-/// block every later change. It is recorded as closed and unknown, never as verified, so undo does not use it.
+/// Whether nothing but the word of a person can close the change that recover looked at: its snapshot is lost for good, or
+/// the unit answered and what it holds is neither the old nor the new value.
+pub fn needs_a_word(vault: &dyn Vault, looked: &Outcome) -> Result<bool, VaultError> {
+    if looked.no_snapshot.is_some() {
+        return vault.snapshot_lost(&looked.snapshot);
+    }
+    Ok(looked.lost.is_none() && matches!(looked.holds, Holds::Neither | Holds::NotRead))
+}
+
+/// Closes the open change without proof, which would otherwise block every later change. `looked` is what recover found
+/// out about it. It is recorded as closed and unknown, never as verified, so undo does not use it.
 /// The caller makes sure that `typed` comes from a person at a terminal.
-pub fn close_unknown(vault: &mut dyn Vault, typed: &str) -> Result<(), Refusal> {
+pub fn close_unknown(vault: &mut dyn Vault, looked: &Outcome, typed: &str) -> Result<(), Refusal> {
     let open = vault.open_change()?.ok_or(Refusal::NothingOpen)?;
-    if !vault.snapshot_lost(&open.snapshot)? {
-        return Err(Refusal::SnapshotNotLost(open.snapshot));
+    let same = (looked.zone, &looked.snapshot) == (open.zone, &open.snapshot);
+    if !same || !needs_a_word(vault, looked)? {
+        return Err(Refusal::NotLookedAt);
     }
     let phrase = closing_phrase(open.zone);
     if typed.trim() != phrase {

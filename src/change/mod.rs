@@ -44,7 +44,7 @@ use apply::{Approval, apply, apply_each};
 use kind::{Kind, Mark};
 use outcome::{Holds, Outcome, Sent};
 use plan::{Restore, phrase, plan, restore_plans, undo};
-use recover::{close_unknown, recover};
+use recover::{close_unknown, needs_a_word, recover};
 use refusal::{Failure, Refusal};
 use unit::{Conditions, LinkLost, Unit, WritableUnit, WriteAnswer};
 use vault::{Disk, Vault, VaultError};

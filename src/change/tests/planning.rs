@@ -480,7 +480,7 @@ fn restore_shows_a_zone_that_is_missing_or_has_another_length() {
     assert_eq!(
         restore.not_planned,
         [
-            (LIGHTS, Refusal::OtherLength(LIGHTS)),
+            (LIGHTS, Refusal::OtherLayout(LIGHTS)),
             (WINDOWS, Refusal::NoZone(WINDOWS)),
         ]
     );

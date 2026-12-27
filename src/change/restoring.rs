@@ -2,8 +2,8 @@
 //! approval.
 
 use super::view::{Applied, Left, PlanView, Restored, SnapshotView, source};
-use super::workshop::{Approve, Bench, Workshop, text};
-use super::{Approval, Context, Failure, Outcome, Restore, Rules, apply_each, restore_plans};
+use super::workshop::{Approve, Bench, Workshop, keep_plan, outcome_word, text};
+use super::{Approval, Context, Disk, Failure, Outcome, Restore, Rules, apply_each, restore_plans};
 use crate::common::now;
 use crate::store::{Listed, Plan};
 
@@ -39,40 +39,42 @@ impl Workshop {
                 Some(snapshot),
             );
             let found = found.map_err(text)?;
-            let mut restored = differences(&from, &found);
+            let mut restored = differences(&from, &found, bench.disk)?;
             show(&restored);
             let results = bench.put_back(&context, &found.plans, &restored.plans, approve)?;
             restored.add(&found.plans, &results);
-            Ok::<_, String>((restored, found.plans, results))
+            Ok((restored, found.plans, results))
         })?;
-        let (mut restored, plans, results) = worked?;
+        let (mut restored, plans, results) = worked;
         restored.notes = notes;
         for (plan, result) in plans.iter().zip(&results) {
-            restored.notes.extend(self.log("restore", plan, result));
+            restored
+                .notes
+                .extend(self.log("restore", plan, outcome_word(result)));
         }
         Ok(restored)
     }
 }
 
-fn differences(from: &Listed, found: &Restore) -> Restored {
-    let name = |plan: &Plan| format!("{}-{:04X}", plan.snapshot, plan.zone);
-    let plans = found.plans.iter();
+fn differences(from: &Listed, found: &Restore, disk: &mut Disk) -> Result<Restored, String> {
+    let mut plans = Vec::new();
+    for plan in &found.plans {
+        plans.push(keep_plan(disk, plan, vec![])?);
+    }
     let left = found.not_planned.iter().map(|(zone, reason)| Left {
         zone: format!("{zone:04X}"),
         reason: reason.to_string(),
     });
-    Restored {
+    Ok(Restored {
         source: source(from.simulated),
         snapshot: from.name.clone(),
         module: from.module.clone(),
-        plans: plans
-            .map(|plan| PlanView::new(&name(plan), plan, vec![]))
-            .collect(),
+        plans,
         not_planned: left.collect(),
         applied: Vec::new(),
         stopped: None,
         notes: Vec::new(),
-    }
+    })
 }
 
 impl Bench<'_> {
