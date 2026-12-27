@@ -251,7 +251,12 @@ fn an_answer_that_is_lost_leaves_the_change_open_until_it_is_looked_at() {
 
 #[test]
 fn a_refusal_of_the_unit_is_final_and_explained() {
-    let cases: [(Spoil, &str); 3] = [
+    let cases: [(Spoil, &str); 4] = [
+        // "busy, ask again": a value is not sent again, whatever the unit suggests
+        (
+            |car| car.answer(WRITE_LIGHT, "652 03 7F 2E 21 00 00 00 00"),
+            "code 21",
+        ),
         (
             |car| car.answer("2703", "652 03 7F 27 37 00 00 00 00"),
             "still locked",
