@@ -290,6 +290,83 @@ fn a_list_that_came_damaged_is_asked_for_once_more() {
 }
 
 #[test]
+fn one_bad_answer_does_not_cost_all_lists_of_codes() {
+    let mut first = Some(());
+    let mut open = || {
+        let mut link = car(&[]);
+        if first.take().is_some() {
+            link.answer_first("03", "STOPPED");
+        }
+        Ok(link as Box<dyn Transport>)
+    };
+    let full = read::full_read(&psa(), &[], &mut open, &mut |_| Ok(())).unwrap();
+    let full = serde_json::to_value(&full).unwrap();
+    assert_eq!(
+        full["faults"]["state"], "whole",
+        "{}",
+        full["faults"]["reason"]
+    );
+    assert_eq!(full["faults"]["data"]["stored"]["codes"], json!(["P0171"]));
+    // One that stays bad keeps what the other lists gave.
+    let (full, _) = read_with(&psa(), &[], &[("0A", "NO DATA")]);
+    assert_eq!(full["faults"]["state"], "incomplete");
+    assert_eq!(full["faults"]["data"]["stored"]["codes"], json!(["P0171"]));
+}
+
+#[test]
+fn a_damaged_list_of_another_unit_is_asked_for_once_more_too() {
+    let mut open = || {
+        let mut link = car(&[
+            (
+                "0900",
+                "7E8 06 49 00 54 40 00 00 00\r7E9 06 49 00 10 00 00 00 00",
+            ),
+            (
+                "0904",
+                "7E9 10 13 49 04 01 47 45 41\r7E9 21 52 42 4F 58 00 00 00\r7E9 22 00 00 00 00 00 00 00",
+            ),
+        ]);
+        link.answer_first("0900", "7E8 06 49 00 54 40 00 00 00\r7E9 06 49 00");
+        Ok(link as Box<dyn Transport>)
+    };
+    let full = read::full_read(&psa(), &[], &mut open, &mut |_| Ok(())).unwrap();
+    let full = serde_json::to_value(&full).unwrap();
+    assert_eq!(
+        one(&full, "vehicle", "7E9", "04")["meaning"]["items"],
+        json!(["GEARBOX"])
+    );
+}
+
+/// A new connection over Bluetooth takes many seconds, so there is an end to them also when something
+/// good comes in between.
+#[test]
+fn a_part_makes_only_so_many_connections() {
+    let half = |id: &str| format!("7E8 03 41 {id} 40 00 00 00 00\r7E9 02 41 {id} 00 00 00 00 00");
+    let ids = ["04", "05", "06", "07", "0B", "0D", "0E", "0F", "11"];
+    let answers: Vec<(String, String)> =
+        ids.iter().map(|id| (format!("01{id}"), half(id))).collect();
+    let answers: Vec<(&str, &str)> = answers.iter().map(|(a, b)| (&a[..], &b[..])).collect();
+    let (full, sent) = read_with(&psa(), &[], &answers);
+    let last = sent
+        .last()
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!((5..=8).contains(&last), "{last} connections");
+    assert!(one(&full, "live", "7E8", "04")["raw"].is_string());
+    assert!(
+        one(&full, "live", "7E8", "42")["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not tried")
+    );
+    assert_eq!(full["vehicle"]["state"], "whole");
+}
+
+#[test]
 fn zeros_of_a_frame_that_was_not_kept_are_no_values() {
     // This car counts its padding, so its empty code has more than two bytes.
     let padded = [("020200", "7E8 07 42 02 00 00 00 AA AA")];

@@ -10,7 +10,7 @@ pub use file::{FullRead, FullSummary};
 
 use super::identify::read_identifiers;
 use super::report::Open;
-use super::{Status, faults, module_faults, plan_faults, plan_zones, read_zones, status};
+use super::{Faults, Status, faults, module_faults, plan_faults, plan_zones, read_zones, status};
 use crate::car::Config;
 use crate::common::{ZoneId, now, utc};
 use crate::knowledge::CanId;
@@ -79,7 +79,15 @@ pub fn full_read(
     let mut next = || link.next(&mut *open);
     if answers {
         let mut read = || next().and_then(|link| faults(config, link));
-        let found = read().or_else(|_| read());
+        let first = read();
+        // Many cars give no permanent codes, which is no reason to ask again.
+        let found = match first
+            .as_ref()
+            .is_ok_and(|one| one.stored.ok && one.pending.ok)
+        {
+            true => first,
+            false => better(first, read()),
+        };
         full.faults = Part::new(found, |found| {
             let lists = [
                 ("stored", &found.stored),
@@ -119,6 +127,19 @@ pub fn full_read(
 fn joined(reasons: impl Iterator<Item = String>) -> Option<String> {
     let reasons: Vec<String> = reasons.collect();
     (!reasons.is_empty()).then(|| reasons.join("; "))
+}
+
+/// The reading with more whole lists, the first one when both have as many.
+fn better(first: Result<Faults, String>, second: Result<Faults, String>) -> Result<Faults, String> {
+    let whole = |found: &Result<Faults, String>| {
+        let lists = |one: &Faults| [one.stored.ok, one.pending.ok, one.permanent.ok];
+        let lists = found.as_ref().map(lists).ok();
+        lists.map(|lists| lists.into_iter().filter(|ok| *ok).count())
+    };
+    match whole(&second) > whole(&first) {
+        true => second,
+        false => first,
+    }
 }
 
 /// The replies as a part. What was not listed whole or not answered makes it incomplete.

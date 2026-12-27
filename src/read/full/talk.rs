@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// After so many connections in a row that broke before anything came, the rest of a part is left.
 const BROKEN: u8 = 3;
+/// After so many connections the rest of a part is left also when something came in between: over
+/// Bluetooth each one takes many seconds.
+const CONNECTIONS: u8 = 6;
 /// After so many failed tries to connect, one right after the other, nothing more is tried at all.
 const UNREACHABLE: u8 = 2;
 
@@ -102,6 +105,8 @@ pub struct Talk<'a> {
     obd: Option<Obd>,
     /// Connections in a row that broke before anything came.
     broken: u8,
+    /// All connections of this part that broke.
+    lost: u8,
     /// Failed tries to connect in a row.
     unreachable: u8,
     /// Why the last connection was not made or did not last.
@@ -116,6 +121,7 @@ impl<'a> Talk<'a> {
             open,
             obd: None,
             broken: 0,
+            lost: 0,
             unreachable: 0,
             cause: String::new(),
             silent: 0,
@@ -123,9 +129,9 @@ impl<'a> Talk<'a> {
     }
 
     fn connect(&mut self) -> Result<Obd, String> {
-        let tries = match (self.broken, self.unreachable) {
-            (_, UNREACHABLE..) => "could not be connected to again",
-            (BROKEN.., _) => "lost the connection again and again",
+        let tries = match (self.broken, self.lost, self.unreachable) {
+            (_, _, UNREACHABLE..) => "could not be connected to again",
+            (BROKEN.., _, _) | (_, CONNECTIONS.., _) => "lost the connection again and again",
             _ => {
                 let obd = (self.open)().and_then(|link| {
                     let (elm, _) = start(link)?;
@@ -170,6 +176,7 @@ impl<'a> Talk<'a> {
             Some(cause) => {
                 self.cause = cause.to_owned();
                 self.broken = self.broken.saturating_add(1);
+                self.lost = self.lost.saturating_add(1);
             }
             None => self.obd = Some(obd),
         }
@@ -183,18 +190,15 @@ impl<'a> Talk<'a> {
         })
     }
 
-    /// A list, asked for once more when a unit of `asked` gave none and did not refuse: everything of a
-    /// part hangs on it.
+    /// A list, asked for once more when a unit of `asked` gave none, or any unit a damaged one: everything
+    /// of a part hangs on it.
     fn ask_list(&mut self, request: &Request, asked: &BTreeSet<CanId>) -> Result<Answers, String> {
         let first = self.ask(request);
-        let settled = |unit| {
-            let answers = first.as_ref().ok();
-            matches!(
-                answers.and_then(|all| all.get(unit)),
-                Some(Ok(_) | Err(ElmError::Negative(_)))
-            )
-        };
-        if asked.iter().all(settled) {
+        let settled = first.as_ref().is_ok_and(|answers| {
+            let is_answer = |one: &Result<_, _>| matches!(one, Ok(_) | Err(ElmError::Negative(_)));
+            asked.iter().all(|unit| answers.contains_key(unit)) && answers.values().all(is_answer)
+        });
+        if settled {
             return first.map_err(|failed| failed.reason);
         }
         match (first, self.ask(request)) {
@@ -206,7 +210,7 @@ impl<'a> Talk<'a> {
 
     /// Asks every unit what it has to offer. An error means that no unit said anything.
     pub fn list(&mut self, service: Service) -> Result<Listed, String> {
-        (self.silent, self.broken) = (0, 0);
+        (self.silent, self.broken, self.lost) = (0, 0, 0);
         let mut listed = Listed::default();
         // Without the engine unit it is not the whole car.
         let mut asked = BTreeSet::from([ENGINE]);

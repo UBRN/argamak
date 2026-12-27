@@ -85,8 +85,8 @@ The MCP server takes its target from its start arguments. A client cannot switch
   number, codes and settings of the modules a person names. Only what a unit says it has is asked for, and as in
   all of standard OBD every unit hears the question. Service 09 is sent only after the car has answered on CAN. A part
   that cannot be read keeps its reason and the rest goes on. A list, or an answer that came damaged, is asked for once
-  more; a value that left the connection uncertain is not. After three connections in a row that break, the rest of that
-  part is left. The file is made before anything is opened, is never written over another one, and is brought up to date after
+  more; a value that left the connection uncertain is not. After three connections in a row that break, or six in all, the
+  rest of that part is left. The file is made before anything is opened, is never written over another one, and is brought up to date after
   every step, so a reading that is broken off keeps what it had. Bytes stay beside their meaning. There is no command
   that reads all modules.
 - **Bluetooth LE transport.** Explicit `--ble <name>`. Argamak writes only to a device whose name and services match a
