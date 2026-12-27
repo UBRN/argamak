@@ -11,8 +11,9 @@ proof that a car is safe to drive.
 ## What it refuses, and why
 
 Argamak cannot change a car. One short list in the code ([src/car/guard.rs](../src/car/guard.rs)) decides what may be
-sent: read fault codes, read current values, read one identifier, and switch between the normal and the extended
-diagnostic session. Anything else is refused before a byte leaves the computer.
+sent: read fault codes, current values, the values kept with a fault, the results of the car's own tests, the vehicle
+number and calibrations, read one identifier, and switch between the normal and the extended diagnostic session.
+Anything else is refused before a byte leaves the computer.
 
 It can change settings of its **simulator**. Those requests are a type of their own, and only the simulator has a
 function that takes them. No option, setting or argument sends one to a serial port or Bluetooth.
@@ -36,7 +37,9 @@ apply a plan for the simulated car: that takes a person who types a phrase in a 
 ## Reading is not the same as doing nothing
 
 Every read puts a request on the car's network. To read a module, Argamak may open an extended diagnostic session.
-It never does that on the brakes, the airbag or the steering: if one of them refuses, the refusal is the result. A
+It never does that on the brakes, the airbag or the steering: if one of them refuses, the refusal is the result.
+`full-read` asks for much more than the other commands, but only for what the car lists itself and for the modules you
+name. Use it after a first reading with the other commands went well. A
 control unit with a fault or unusual firmware can react to a request that is harmless elsewhere.
 
 ## Cars where even reading is risky
@@ -52,7 +55,8 @@ California's smog check programme lists these problems with scan tools
 - **Mazda 6 2003 to 2005** (2005 with the 2.3 L engine only): connecting or disconnecting a tool with the ignition on
   or the engine running can set false fault codes and light the engine warning.
 - **Ford trucks with the 7.3 L diesel, 1998 to 2003:** the engine could shut off when a tool asked for vehicle
-  information (OBD service 09). Argamak does not send that request, but it shows that asking can matter.
+  information (OBD service 09). Only `full-read` sends that request, and only after the car has answered on CAN. Do
+  not use `full-read` on such a truck, and on any car use it with the engine off.
 
 The list is not complete. Many cars from before about 2008 do not use CAN for diagnostics. If yours is older, or you
 do not know, find out before you connect.
@@ -77,6 +81,8 @@ workshop, and tell them what you ran.
 - A control unit that stays silent may be missing from a result. "No codes" is not "no faults".
 - Codes are shown without their meaning. A person or an assistant who explains one can be wrong.
 - Hiding of the VIN and other identity data works by rules and can miss something. Read before you share.
+- The file of `full-read` hides nothing: it holds the VIN, serial numbers and settings. Do not share it. `report` and
+  `--record` are for that.
 - A settings backup is a record of what was read. Argamak cannot restore it to a car.
 - A frame that lost a character is refused where the standard asks for full frames. Units outside standard OBD may cut
   their frames short, and there a lost character can give a wrong value.

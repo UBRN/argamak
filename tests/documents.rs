@@ -138,7 +138,7 @@ fn the_commands_of_the_first_reading_exist() {
         line.strip_prefix("./target/release/argamak ")
     });
     let commands: Vec<&str> = commands.collect();
-    assert_eq!(commands.len(), 5);
+    assert_eq!(commands.len(), 8);
     for command in commands {
         let output = Command::new(env!("CARGO_BIN_EXE_argamak"))
             .args(words(command))
@@ -149,5 +149,11 @@ fn the_commands_of_the_first_reading_exist() {
         assert_eq!(output.status.code(), Some(0), "{command}: {error}");
         let recorded = command.contains("--record ~/first-read/");
         assert!(recorded || command == "ports --scan", "{command}");
+        // A full reading of the brakes, the airbag or the steering is nothing for the first day.
+        let safety = ["abs", "airbag", "steering"].map(|name| format!("--module {name}"));
+        assert!(
+            !safety.iter().any(|name| command.contains(name)),
+            "{command}"
+        );
     }
 }

@@ -12,6 +12,7 @@ mod error;
 mod frames;
 mod guard;
 mod module;
+mod onboard;
 mod recording;
 mod reply;
 mod seed_key;
@@ -27,9 +28,10 @@ pub use error::ElmError;
 pub use frames::{Replies, parse_reply};
 pub use guard::{FAULT_MASK, Refused, Request};
 pub use module::{Closed, ENGINE, Raw, Session, Unread};
+pub use onboard::{Readiness, TestResult, code_of_frame, info, readiness, test_results};
 pub use recording::Recording;
 pub use reply::match_reply;
-pub use sensors::{SENSORS, Sensor, bitmap_has, sensor};
+pub use sensors::{SENSORS, Sensor, bitmap_has, sensor, value_of};
 
 /// Silent requests in a row after which the rest is not tried.
 pub const GIVE_UP_AFTER: u32 = 5;

@@ -132,6 +132,17 @@ pub enum Command {
         #[arg(long, value_name = "ZONE")]
         accept: Vec<String>,
     },
+    /// Read everything the car gives into a new file that only you can read: the VIN and serial numbers,
+    /// fault codes, freeze frame, self-tests, all live values, and the modules you name. Do not share
+    /// the file; `report` is made for that
+    FullRead {
+        /// The new file, such as full.json
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// Also read this module of the profile; can be repeated
+        #[arg(long)]
+        module: Vec<String>,
+    },
     /// Try the standard codes and values, and the named modules, and write a short
     /// text about this car for a public test report, without identity data
     Report {

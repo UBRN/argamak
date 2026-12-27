@@ -95,6 +95,8 @@ impl Car {
                 0x00 => vec![0x9E, 0x3E, 0x80, 0x01],
                 0x20 => vec![0x00, 0x00, 0x00, 0x01],
                 0x40 => vec![0x40, 0x00, 0x00, 0x00],
+                // the light is on for one code; of the self-tests that of the fuel vapour is open
+                0x01 => vec![0x81, 0x07, 0x65, 0x04],
                 0x04 => vec![about(0x40)],
                 0x05 => vec![0x7B],
                 0x06 => vec![about(0x8A)],
@@ -107,6 +109,32 @@ impl Car {
                 0x0F => vec![0x44],
                 0x11 => vec![0x22],
                 0x42 => vec![0x37, about(0x78)],
+                _ => return None,
+            },
+            // What was kept when P0171 was stored: 02 04 05 0C 0D.
+            [0x02, pid, 0x00] => match pid {
+                0x00 => vec![0x58, 0x18, 0x00, 0x00],
+                0x02 => vec![0x01, 0x71],
+                0x04 => vec![0x66],
+                0x05 => vec![0x7B],
+                0x0C => vec![0x1A, 0xF8],
+                0x0D => vec![0x32],
+                _ => return None,
+            },
+            // The first oxygen sensor and the catalyst; the catalyst does not pass.
+            [0x06, monitor] => match monitor {
+                0x00 => vec![0x80, 0x00, 0x00, 0x01],
+                0x20 => vec![0x80, 0x00, 0x00, 0x00],
+                0x01 => vec![0x81, 0x0A, 0x0B, 0xB0, 0x00, 0x00, 0x0F, 0xA0],
+                0x21 => vec![0x80, 0x24, 0x01, 0x2C, 0x00, 0x00, 0x00, 0xC8],
+                _ => return None,
+            },
+            [0x09, kind] => match kind {
+                0x00 => vec![0x54, 0x40, 0x00, 0x00],
+                0x02 => [&[1][..], b"TEST0000000000001"].concat(),
+                0x04 => [&[1][..], b"SIMCALIBRATION01"].concat(),
+                0x06 => vec![0x01, 0x51, 0x4D, 0x00, 0x01],
+                0x0A => [&[1][..], b"ECM\0-EngineControl\0\0"].concat(),
                 _ => return None,
             },
             [0x03] => vec![0x01, 0x01, 0x71],

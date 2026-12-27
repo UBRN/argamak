@@ -35,6 +35,7 @@ is not supported.
 | | Simulator | Real car |
 |---|---|---|
 | Standard fault codes and live values | works, tested | written for it, never tried |
+| A full reading into a private file | works, tested | written for it, never tried |
 | Fault codes and identification of one module | works, tested | written for it, never tried |
 | Settings of PSA modules, decoded | works, tested | written for it, never tried |
 | Backup of a module, comparing two backups | works, tested | written for it, never tried |
@@ -60,6 +61,7 @@ profile lists. Any other car gets an error that says so.
 | `zones MODULE [--zone ID]` | the settings of one module, decoded; needs `--zones-dir`, see [Cars](#cars) |
 | `backup MODULE --out DIR` | saves the raw settings to a new file, without identity data; needs `--zones-dir` too |
 | `diff A B` | compares two backups, without a car |
+| `full-read --out FILE [--module NAME]` | everything the car gives in one file that only you can read: VIN and serial numbers, codes, freeze frame, self-tests, all live values, and the modules you name |
 | `report --car .. --year .. --adapter ..` | a short text about one car for a public test report |
 | `plan MODULE ZONE SETTING VALUE` | plans one change; changes nothing |
 | `plan-restore MODULE ZONE --from SNAPSHOT` | plans to put one zone back; changes nothing |
@@ -79,6 +81,9 @@ Nothing connects on its own: a real car is used only when you name the port or t
 structure as the MCP tools, and errors as JSON with `source` and `error`.
 
 The first time at a car, follow [docs/FIRST_READ.md](docs/FIRST_READ.md) step by step.
+
+The file of `full-read` is the only output that hides nothing. Keep it for yourself; the screen shows only what was read
+and what was not. A part that cannot be read keeps its reason, and the rest goes on.
 
 `--record FILE` works with every command that reads a car. It writes what went to the adapter and what came back into a
 new file that only you can read, with times. The VIN, serial numbers and all settings are left out; fault codes and

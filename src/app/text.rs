@@ -5,8 +5,8 @@ use crate::common::clean;
 use crate::knowledge::Module;
 use crate::knowledge::definitions::Decoded;
 use crate::read::{
-    Check, Diff, Faults, Identified, Live, ModuleFaults, Ports, Profiles, Status, TestReport,
-    Written, Zones,
+    Check, Diff, Faults, FullSummary, Identified, Live, ModuleFaults, Ports, Profiles, Status,
+    TestReport, Written, Zones,
 };
 
 pub fn notes(out: &mut String, notes: &[String]) {
@@ -312,6 +312,30 @@ pub fn diff(d: &Diff) -> (String, bool) {
     }
     notes(&mut out, &d.notes);
     (out, d.not_compared.is_empty())
+}
+
+/// How a full reading went. What was read is in the file only.
+pub fn full(f: &FullSummary) -> (String, bool) {
+    let mut out = format!(
+        "source: {}\nprofile: {}\nwritten: {}\n",
+        f.source.word(),
+        f.profile,
+        clean(&f.file.display().to_string())
+    );
+    for part in &f.parts {
+        let reason = part
+            .reason
+            .as_deref()
+            .map(|reason| format!(" ({})", clean(reason)));
+        say!(
+            out,
+            "{}: {}{}",
+            part.what,
+            part.state,
+            reason.unwrap_or_default()
+        );
+    }
+    (out, f.complete)
 }
 
 /// A test report. What did not answer is a finding, not a failure of the command.

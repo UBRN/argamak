@@ -8,10 +8,7 @@ pub(super) fn data_length(pid: u8) -> Option<usize> {
     if pid.is_multiple_of(0x20) || matches!(pid, 0x4F | 0x50) {
         return Some(4);
     }
-    SENSORS
-        .iter()
-        .find(|s| s.pid == pid)
-        .map(|s| s.formula.length())
+    value_of(pid).map(|s| s.formula.length())
 }
 
 pub struct Sensor {
@@ -56,6 +53,10 @@ fn celsius(x: f64) -> f64 {
     x - 40.0
 }
 
+fn catalyst(x: f64) -> f64 {
+    x / 10.0 - 40.0
+}
+
 const fn s(name: &'static str, pid: u8, unit: &'static str, formula: Formula) -> Sensor {
     Sensor {
         name,
@@ -79,6 +80,43 @@ pub const SENSORS: &[Sensor] = &[
     s("maf", 0x10, "g/s", Word(|x| x / 100.0)),
     s("control_module_voltage", 0x42, "V", Word(|x| x / 1000.0)),
 ];
+
+/// More of them, which only the full reading takes, from every car that has them.
+const MORE: &[Sensor] = &[
+    s("short_fuel_trim_b2", 0x08, "%", Byte(trim)),
+    s("long_fuel_trim_b2", 0x09, "%", Byte(trim)),
+    s("fuel_pressure", 0x0A, "kPa", Byte(|x| x * 3.0)),
+    s("throttle_position", 0x11, "%", Byte(percent)),
+    s("time_since_start", 0x1F, "s", Word(plain)),
+    s("distance_with_warning_light", 0x21, "km", Word(plain)),
+    s("fuel_rail_pressure", 0x23, "kPa", Word(|x| x * 10.0)),
+    s("egr_commanded", 0x2C, "%", Byte(percent)),
+    s("evap_purge_commanded", 0x2E, "%", Byte(percent)),
+    s("fuel_level", 0x2F, "%", Byte(percent)),
+    s("warm_ups_since_codes_cleared", 0x30, "", Byte(plain)),
+    s("distance_since_codes_cleared", 0x31, "km", Word(plain)),
+    s("barometric_pressure", 0x33, "kPa", Byte(plain)),
+    s("catalyst_temp_b1s1", 0x3C, "degC", Word(catalyst)),
+    s("catalyst_temp_b2s1", 0x3D, "degC", Word(catalyst)),
+    s("catalyst_temp_b1s2", 0x3E, "degC", Word(catalyst)),
+    s("catalyst_temp_b2s2", 0x3F, "degC", Word(catalyst)),
+    s("absolute_load", 0x43, "%", Word(percent)),
+    s("relative_throttle_position", 0x45, "%", Byte(percent)),
+    s("ambient_air_temp", 0x46, "degC", Byte(celsius)),
+    s("throttle_position_b", 0x47, "%", Byte(percent)),
+    s("accelerator_position_d", 0x49, "%", Byte(percent)),
+    s("accelerator_position_e", 0x4A, "%", Byte(percent)),
+    s("throttle_commanded", 0x4C, "%", Byte(percent)),
+    s("time_with_warning_light", 0x4D, "min", Word(plain)),
+    s("time_since_codes_cleared", 0x4E, "min", Word(plain)),
+    s("oil_temp", 0x5C, "degC", Byte(celsius)),
+    s("fuel_rate", 0x5E, "L/h", Word(|x| x / 20.0)),
+];
+
+/// The value a parameter stands for, where argamak knows it.
+pub fn value_of(pid: u8) -> Option<&'static Sensor> {
+    SENSORS.iter().chain(MORE).find(|s| s.pid == pid)
+}
 
 impl Sensor {
     /// Where a car states a wider range for this value: the parameter, its
@@ -151,6 +189,33 @@ mod tests {
         let rpm = sensor("rpm").unwrap();
         assert_eq!(rpm.decode(&[0x1A], 0), Err(ElmError::Truncated));
         assert_eq!(rpm.decode(&[0x1A, 0, 0], 0), Err(ElmError::Garbled));
+    }
+
+    /// Formulas of SAE J1979, worked out by hand.
+    #[test]
+    fn formulas_of_the_full_reading() {
+        let cases: [(u8, &[u8], f64); 11] = [
+            (0x09, &[0x40], -50.0),
+            (0x0A, &[0x64], 300.0),
+            (0x11, &[0x33], 20.0),
+            (0x1F, &[0x01, 0x2C], 300.0),
+            (0x23, &[0x01, 0xF4], 5000.0),
+            (0x2F, &[0xCC], 80.0),
+            (0x31, &[0x03, 0xE8], 1000.0),
+            (0x3C, &[0x11, 0x94], 410.0),
+            (0x43, &[0x00, 0xFF], 100.0),
+            (0x46, &[0x3C], 20.0),
+            (0x5E, &[0x00, 0x14], 1.0),
+        ];
+        for (pid, data, value) in cases {
+            let found = value_of(pid).unwrap_or_else(|| panic!("no value {pid:02X}"));
+            assert_eq!(found.decode(data, 0), Ok(value), "{}", found.name);
+        }
+        let mut pids: Vec<u8> = SENSORS.iter().chain(MORE).map(|s| s.pid).collect();
+        pids.sort();
+        assert!(pids.windows(2).all(|two| two[0] < two[1]), "{pids:?}");
+        // "live" keeps to its own list.
+        assert!(sensor("fuel_level").is_none());
     }
 
     #[test]

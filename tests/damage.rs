@@ -4,7 +4,10 @@
 
 mod common;
 
-use argamak::car::{decode_codes, decode_module_codes, match_reply, parse_reply, sensor};
+use argamak::car::{
+    code_of_frame, decode_codes, decode_module_codes, info, match_reply, parse_reply, readiness,
+    sensor, test_results,
+};
 use argamak::change::Workshop;
 use argamak::common::Source;
 use argamak::knowledge::Profile;
@@ -135,6 +138,10 @@ fn a_reply_of_any_kind_ends_in_an_answer_or_an_error() {
         let message = dice.bytes(12);
         let _ = decode_codes(&message);
         let _ = decode_module_codes(&message);
+        let _ = readiness(&message);
+        let _ = code_of_frame(&message);
+        let _ = test_results(message.first().copied().unwrap_or_default(), &message);
+        let _ = info(dice.next() as u8 % 16, &message);
         let _ = match_reply(&sent, vec![message.clone()]);
         let name = dice.pick(&["rpm", "maf", "intake_map", "coolant_temp"]);
         let range = dice.next() as u8;
@@ -148,7 +155,7 @@ fn a_reply_of_any_kind_ends_in_an_answer_or_an_error() {
 fn every_way_to_read_survives_a_noisy_adapter() {
     let (psa, volvo) = (psa(), config("volvo-spa", None));
     let dir = scratch("noisy");
-    let mut answered = 0;
+    let (mut answered, mut finished) = (0, 0);
     for seed in 0..150 {
         let car = || Noisy::new(seed) as Box<dyn Transport>;
         answered += usize::from(read::status(&psa, car()).is_ok_and(|s| s.car_answers));
@@ -163,11 +170,14 @@ fn every_way_to_read_survives_a_noisy_adapter() {
         let _ = read::identify(&volvo, car(), "cem", false);
         let modules = ["bsi".to_owned(), "abs".to_owned()];
         let _ = read::test_report(&psa, About::default(), &modules, &mut || Ok(car()));
+        let full = read::full_read(&psa, &modules, &mut || Ok(car()), &mut |_| Ok(()));
+        finished += usize::from(full.is_ok_and(|full| full.finished && full.live.data.is_some()));
     }
     assert!(
         answered > 20,
         "the noise lets something through: {answered}"
     );
+    assert!(finished > 5, "and so for a full reading: {finished}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

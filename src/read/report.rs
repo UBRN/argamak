@@ -40,7 +40,7 @@ pub struct TestReport {
     pub checks: Vec<Check>,
 }
 
-type Open<'a> = &'a mut dyn FnMut() -> Result<Box<dyn Transport>, String>;
+pub(super) type Open<'a> = &'a mut dyn FnMut() -> Result<Box<dyn Transport>, String>;
 
 /// Whether 17 characters can be a vehicle number (VIN): it has many digits, and ends in digits in most
 /// cars.

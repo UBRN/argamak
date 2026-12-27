@@ -11,14 +11,15 @@ cars; every client uses the same core. Brand knowledge lives in data files, not 
 1. Argamak cannot change a car. Requests that change something exist only as a separate type, and only the simulator
    implements the transport for that type. No flag, setting or argument can send one to a serial or Bluetooth transport.
    Opening that path is a new design decision by the owner, after reading has worked on the real car.
-2. The guard is an allowlist and is the only path to the transport. Allowed services: 01, 03, 07, 0A, 22, 10 01,
-   10 03, and 19 02 with one fixed status mask. Everything else is refused before a byte is sent. Adapter (AT) commands come from a fixed enum;
-   no client can pass a raw string to the adapter.
+2. The guard is an allowlist and is the only path to the transport. Allowed services: 01, 02 for freeze frame 0, 03, 06, 07,
+   09, 0A, 22, 10 01, 10 03, and 19 02 with one fixed status mask. All of them only read. Everything else is refused
+   before a byte is sent. Adapter (AT) commands come from a fixed enum; no client can pass a raw string to the adapter.
 3. "No answer" is an error, never "no faults". Missing data is null with a reason, never zero. "No codes" is reported only
    when every control unit that is known to respond gave a complete, valid, empty list.
 4. Every result says where it came from: `source` is `simulator` or `vehicle`. Simulated data is never unlabelled.
 5. Identity data (VIN and any field a profile marks `identity = true`) is masked by default in every output. Only the
-   CLI has `--show-identity`. MCP has no way to unmask.
+   CLI has `--show-identity`. MCP has no way to unmask. The one exception is the file of a full reading: a person asks
+   for it by name, only they can read it, and the screen shows nothing of what is in it.
 6. Connecting to a real port is explicit: `--port /dev/cu.X`. The default target is the simulator. There is no auto-connect
    to a port that was merely found.
 7. One request at a time. After a timeout the late answer is discarded, not matched to the next request.
@@ -60,6 +61,7 @@ are GPL-2.0 and are not copied into this repository; tests use small hand-writte
 | Plan a restore | `argamak plan-restore <module> <zone> --from SNAPSHOT` | not in MCP |
 | Undo, restore, recover, simulator only | `argamak undo`, `restore`, `recover` | never in MCP |
 | Apply a plan, simulator only | `argamak apply PLAN` | never in MCP |
+| Read everything into one private file | `argamak full-read --out FILE [--module NAME]` | not in MCP |
 | Start the MCP server on stdio | `argamak mcp` | |
 
 `--record FILE` writes the conversation with the adapter into a new file, for commands that read a car and never over MCP.
@@ -79,6 +81,13 @@ The MCP server takes its target from its start arguments. A client cannot switch
   numbers on a car is not offered.
 - **Definitions are strict.** A key the decoder does not know makes that field undecoded with a reason. Scale, offset and
   sign are applied or the field is refused.
+- **A full reading** takes what the standard services list (01, 02, 06, 09), the fault codes, and the identification, serial
+  number, codes and settings of the modules a person names. A unit is asked only for what it says it has. Service 09 is
+  sent only after the car has answered on CAN. A part that cannot be read keeps its reason and the rest goes on; a
+  request that left the connection uncertain is not repeated, and at most three connections are made for the standard
+  part. The file is made before anything is opened, is never written over another one, and is brought up to date after
+  every step, so a reading that is broken off keeps what it had. Bytes stay beside their meaning. There is no command
+  that reads all modules.
 - **Bluetooth LE transport.** Explicit `--ble <name>`. Argamak writes only to a device whose name and services match a
   known OBD adapter profile. Scanning alone never connects.
 - **Volvo SPA modules** over 29-bit CAN: identification only, from a fixed list of data identifiers in the profile. Free

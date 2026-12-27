@@ -11,6 +11,7 @@ use argamak::link::{Line, Target, Transport};
 use argamak::read;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -100,6 +101,47 @@ pub fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Every way to write bytes that this could be found by.
+pub fn traces(secret: &[u8]) -> Vec<String> {
+    let pairs: Vec<String> = secret.iter().map(|b| format!("{b:02X}")).collect();
+    // Three bytes in a row are in one frame somewhere, whatever the first one is.
+    let mut found: Vec<String> = pairs.windows(3).map(|three| three.join(" ")).collect();
+    found.push(pairs.concat());
+    found.push(String::from_utf8_lossy(secret).into_owned());
+    found
+}
+
+pub fn assert_hidden(text: &str, secret: &[u8]) {
+    for trace in traces(secret) {
+        assert!(!text.contains(&trace), "{trace} is in\n{text}");
+    }
+}
+
+/// A directory of its own in which the program is started.
+pub struct Desk(pub PathBuf);
+
+impl Desk {
+    pub fn new(name: &str) -> Desk {
+        Desk(scratch(name))
+    }
+
+    pub fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_argamak"))
+            .env("ARGAMAK_STORE", self.0.join("store"))
+            .env("ARGAMAK_ZONES_DIR", fixtures())
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Numbers that look random and are the same in every run, so that a failure can be repeated.

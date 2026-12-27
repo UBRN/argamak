@@ -35,15 +35,20 @@ pub fn refusal(code: u8) -> String {
 const FILLER: [u8; 5] = [0x00, 0x55, 0xAA, 0xCC, 0xFF];
 
 /// Some cars count padding into the length of a mode 01 reply (seen: a Renault
-/// that appends AA to 0100). The data has a fixed length and comes first, so a
-/// tail of one repeated filler byte is dropped. Any other tail is left for the
-/// decoder to refuse.
-fn without_filler(mut message: Vec<u8>) -> Vec<u8> {
-    let Some(end) = message.get(1).and_then(|&pid| data_length(pid)) else {
+/// that appends AA to 0100). The data of standard OBD has a fixed length and comes
+/// after `header` bytes, so a tail of one repeated filler byte is dropped. Any other
+/// tail is left for the decoder to refuse.
+fn without_filler(service: u8, header: usize, mut message: Vec<u8>) -> Vec<u8> {
+    let length = |&id: &u8| match service {
+        0x01 | 0x02 => data_length(id),
+        // The lists of what a unit offers; the rest is as long as the unit says.
+        0x06 | 0x09 if id.is_multiple_of(0x20) => Some(4),
+        _ => None,
+    };
+    let Some(end) = message.get(1).and_then(length) else {
         return message;
     };
-    // the service and the parameter come before the data
-    let end = end.saturating_add(2);
+    let end = end.saturating_add(header);
     if let Some(&[first, ref rest @ ..]) = message.get(end..)
         && FILLER.contains(&first)
         && rest.iter().all(|&byte| byte == first)
@@ -60,8 +65,9 @@ pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmEr
     let (&service, asked) = sent.split_first().ok_or(ElmError::Mismatch)?;
     // Bytes after the service that the unit repeats, and whether data must follow.
     let (repeated, needs_data) = match service {
-        0x01 | 0x19 => (1, true),
-        0x22 => (2, true),
+        0x01 | 0x06 | 0x09 | 0x19 => (1, true),
+        // The parameter and the number of the frame, or the identifier.
+        0x02 | 0x22 => (2, true),
         0x10 => (1, false),
         // The seed must come with 03; nothing comes with 04.
         0x27 => (1, asked.first() == Some(&0x03)),
@@ -86,10 +92,8 @@ pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmEr
                 if needs_data && rest.len() == echo.len() {
                     return Err(ElmError::Empty);
                 }
-                answer = Some(Ok(match service {
-                    0x01 => without_filler(message),
-                    _ => message,
-                }));
+                let header = echo.len().saturating_add(1);
+                answer = Some(Ok(without_filler(service, header, message)));
             }
             _ => return Err(ElmError::Mismatch),
         }
@@ -185,12 +189,36 @@ mod tests {
             // not filler, mixed filler, and a parameter of unknown length
             (0x05, &[0x41, 0x05, 0x00, 0x7B], 4),
             (0x0C, &[0x41, 0x0C, 0x1A, 0xF8, 0x00, 0xAA], 6),
-            (0x11, &[0x41, 0x11, 0x22, 0x00], 4),
+            (0x1C, &[0x41, 0x1C, 0x22, 0x00], 4),
         ];
         for (pid, message, length) in cases {
             let answer = run(Request::current_data(pid), &[message]).unwrap();
             assert_eq!(answer, message[..length], "{message:02X?}");
         }
+    }
+
+    /// Also in the services that say what a car kept, tested and is.
+    #[test]
+    fn an_answer_repeats_what_was_asked_and_loses_its_filler() {
+        let frame = Request::freeze_frame(0x0C);
+        let answer: &[u8] = &[0x42, 0x0C, 0x00, 0x1A, 0xF8, 0xAA];
+        assert_eq!(run(frame.clone(), &[answer]).unwrap(), answer[..5]);
+        for wrong in [&[0x42, 0x0C, 0x01, 0x1A, 0xF8][..], &[0x42, 0x0D, 0x00, 1]] {
+            assert_eq!(run(frame.clone(), &[wrong]), Err(ElmError::Mismatch));
+        }
+        assert_eq!(run(frame, &[&[0x42, 0x0C, 0x00]]), Err(ElmError::Empty));
+        for (request, service) in [
+            (Request::test_results(0x20), 0x46),
+            (Request::vehicle_info(0x20), 0x49),
+        ] {
+            let list = [service, 0x20, 1, 2, 3, 4, 0x55];
+            assert_eq!(run(request.clone(), &[&list]).unwrap(), list[..6]);
+            let other: &[u8] = &[service, 0x21, 1, 2, 3, 4];
+            assert_eq!(run(request, &[other]), Err(ElmError::Mismatch));
+        }
+        // How long this is, the unit says itself.
+        let long: &[u8] = &[0x49, 0x04, 0x01, 0x41, 0x00, 0x00];
+        assert_eq!(run(Request::vehicle_info(0x04), &[long]).unwrap(), long);
     }
 
     #[test]

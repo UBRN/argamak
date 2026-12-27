@@ -1,0 +1,204 @@
+//! The standard part of a full reading: which parameters each unit lists, and the answer to each of
+//! them. A request that leaves the connection uncertain costs only its own answer: what comes after it
+//! goes over a new connection.
+
+use super::super::report::Open;
+use super::super::standard::Obd;
+use crate::car::{Answers, Config, ENGINE, ElmError, GIVE_UP_AFTER, Request, bitmap_has, start};
+use crate::knowledge::CanId;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// How often the car is connected to for the standard part. More than this is no bad luck.
+const CONNECTIONS: u8 = 3;
+
+/// The services that list what they have, in ranges of 32.
+#[derive(Clone, Copy)]
+pub enum Service {
+    Live,
+    FreezeFrame,
+    TestResults,
+    VehicleInfo,
+}
+
+impl Service {
+    fn request(self, id: u8) -> Request {
+        match self {
+            Service::Live => Request::current_data(id),
+            Service::FreezeFrame => Request::freeze_frame(id),
+            Service::TestResults => Request::test_results(id),
+            Service::VehicleInfo => Request::vehicle_info(id),
+        }
+    }
+
+    /// The bytes before the data. A test result has its monitor in every record, so there it is data.
+    fn header(self, id: u8) -> usize {
+        match self {
+            Service::FreezeFrame => 3,
+            Service::TestResults if !id.is_multiple_of(0x20) => 1,
+            _ => 2,
+        }
+    }
+
+    fn data(self, id: u8, answer: Result<Vec<u8>, ElmError>) -> Result<Vec<u8>, ElmError> {
+        let data = answer?.get(self.header(id)..).map(<[u8]>::to_vec);
+        data.ok_or(ElmError::Truncated)
+    }
+}
+
+/// What each unit has to offer.
+#[derive(Clone, Default)]
+pub struct Listed {
+    pub ids: BTreeMap<CanId, BTreeSet<u8>>,
+    /// Units whose list is not whole, and why.
+    pub problems: BTreeMap<CanId, String>,
+}
+
+/// One answer: the unit, what was asked, and the data or why there is none.
+pub struct Answer {
+    pub unit: CanId,
+    pub id: u8,
+    pub data: Result<Vec<u8>, String>,
+}
+
+pub struct Talk<'a> {
+    config: &'a Config,
+    open: Open<'a>,
+    obd: Option<Obd>,
+    connections: u8,
+    /// Why the last connection was not made or did not last.
+    cause: String,
+    silent: u32,
+}
+
+impl<'a> Talk<'a> {
+    pub fn new(config: &'a Config, open: Open<'a>) -> Talk<'a> {
+        Talk {
+            config,
+            open,
+            obd: None,
+            connections: 0,
+            cause: String::new(),
+            silent: 0,
+        }
+    }
+
+    fn connect(&mut self) -> Result<Obd, String> {
+        if self.connections >= CONNECTIONS {
+            return Err(format!(
+                "not tried: the car was connected to {CONNECTIONS} times. The last time ended with: {}",
+                self.cause
+            ));
+        }
+        self.connections = self.connections.saturating_add(1);
+        let obd = (self.open)().and_then(|link| {
+            let (elm, _) = start(link)?;
+            Obd::connect(self.config, elm)
+        });
+        obd.inspect_err(|reason| self.cause.clone_from(reason))
+    }
+
+    fn ask(&mut self, request: &Request) -> Result<Answers, String> {
+        if self.silent >= GIVE_UP_AFTER {
+            return Err(format!(
+                "not tried: {GIVE_UP_AFTER} requests in a row got no answer"
+            ));
+        }
+        let mut obd = match self.obd.take() {
+            Some(obd) => obd,
+            None => self.connect()?,
+        };
+        let source = obd.elm.source();
+        let answers = obd.elm.request(request);
+        // One that is lost is dropped here, and nothing more is sent on it.
+        match obd.elm.lost() {
+            Some(cause) => self.cause = cause.to_owned(),
+            None => self.obd = Some(obd),
+        }
+        self.silent = match answers {
+            Err(ElmError::NoData) => self.silent.saturating_add(1),
+            _ => 0,
+        };
+        answers.map_err(|e| self.config.explain_later(source, &e))
+    }
+
+    /// Asks every unit what it has to offer. An error means that no unit said anything.
+    pub fn list(&mut self, service: Service) -> Result<Listed, String> {
+        self.silent = 0;
+        let mut listed = Listed::default();
+        let mut answers = self.ask(&service.request(0))?;
+        let mut asked: BTreeSet<CanId> = answers.keys().copied().collect();
+        // Without the engine unit it is not the whole car.
+        asked.insert(ENGINE);
+        let mut base = 0_u8;
+        loop {
+            let mut go_on = BTreeSet::new();
+            for unit in asked {
+                let answer = answers.remove(&unit).unwrap_or(Err(ElmError::NoData));
+                let list = service
+                    .data(base, answer)
+                    .and_then(|data| <[u8; 4]>::try_from(data).map_err(|_| ElmError::Truncated));
+                match list {
+                    Ok(bits) => {
+                        let ids = listed.ids.entry(unit).or_default();
+                        let offered = (1..=32).filter_map(|offset| base.checked_add(offset));
+                        let offered = offered.filter(|id| bitmap_has(base, bits, *id));
+                        for id in offered {
+                            // The last of a range says that there is another range.
+                            match id.is_multiple_of(0x20) {
+                                true => drop(go_on.insert(unit)),
+                                false => drop(ids.insert(id)),
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let what = format!("its list from {base:02X} on was not read: {e}");
+                        listed.problems.insert(unit, what);
+                    }
+                }
+            }
+            let Some(next) = base.checked_add(0x20).filter(|_| !go_on.is_empty()) else {
+                return Ok(listed);
+            };
+            (base, asked) = (next, go_on);
+            answers = match self.ask(&service.request(base)) {
+                Ok(answers) => answers,
+                Err(reason) => {
+                    let what = format!("its list from {base:02X} on was not read: {reason}");
+                    let problems = asked.into_iter().map(|unit| (unit, what.clone()));
+                    listed.problems.extend(problems);
+                    return Ok(listed);
+                }
+            };
+        }
+    }
+
+    /// Asks for everything that was listed and is wanted. Only the units that listed it count.
+    pub fn collect(
+        &mut self,
+        service: Service,
+        listed: &Listed,
+        wanted: impl Fn(CanId, u8) -> bool,
+    ) -> Vec<Answer> {
+        let mut units: BTreeMap<u8, Vec<CanId>> = BTreeMap::new();
+        for (&unit, ids) in &listed.ids {
+            for &id in ids.iter().filter(|id| wanted(unit, **id)) {
+                units.entry(id).or_default().push(unit);
+            }
+        }
+        let mut found = Vec::new();
+        for (id, units) in units {
+            let mut answers = self.ask(&service.request(id));
+            for unit in units {
+                let data = match &mut answers {
+                    Ok(answers) => {
+                        let answer = answers.remove(&unit).unwrap_or(Err(ElmError::NoData));
+                        service.data(id, answer).map_err(|e| e.to_string())
+                    }
+                    Err(reason) => Err(reason.clone()),
+                };
+                found.push(Answer { unit, id, data });
+            }
+        }
+        found
+    }
+}

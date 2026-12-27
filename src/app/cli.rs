@@ -4,7 +4,7 @@ use super::args::{Cli, Command};
 use super::terminal::aside;
 use super::{Start, change_text, changing, mcp, text};
 use crate::car::{Config, Recording};
-use crate::common::{Source, clean};
+use crate::common::{Source, clean, new_private_file, write_again};
 use crate::knowledge;
 use crate::link::{Target, Transport};
 use crate::read;
@@ -12,7 +12,7 @@ use clap::Parser;
 use serde::Serialize;
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn target(cli: &Cli) -> Target {
@@ -45,6 +45,7 @@ fn reads_a_car(command: &Command) -> bool {
             | Command::Zones { .. }
             | Command::Backup { .. }
             | Command::Report { .. }
+            | Command::FullRead { .. }
     )
 }
 
@@ -93,8 +94,8 @@ impl Links {
 fn run(cli: Cli) -> Result<bool, String> {
     if cli.record.is_some() && !reads_a_car(&cli.command) {
         return Err(
-            "--record is for the commands that read a car: status, dtc, live, identify, zones, backup \
-             and report"
+            "--record is for the commands that read a car: status, dtc, live, identify, zones, backup, \
+             report and full-read"
                 .into(),
         );
     }
@@ -184,6 +185,10 @@ fn perform(cli: Cli, config: Config, links: &mut Links) -> Result<bool, String> 
             changing::restore(Start { config, store }, json, snapshot.as_deref())
         }
         Command::Recover { accept } => changing::recover(Start { config, store }, json, &accept),
+        Command::FullRead { out, module } => {
+            let read = keep_everything(&config, links, &module, &out)?;
+            print(json, &read, text::full)
+        }
         Command::Report {
             car,
             year,
@@ -210,6 +215,35 @@ fn perform(cli: Cli, config: Config, links: &mut Links) -> Result<bool, String> 
         }
         Command::Mcp => mcp::serve(Start { config, store }).map(|()| true),
     }
+}
+
+/// The full reading goes into the file. What is given back says how it went, and nothing about the car.
+fn keep_everything(
+    config: &Config,
+    links: &mut Links,
+    modules: &[String],
+    path: &Path,
+) -> Result<read::FullSummary, String> {
+    // Checked before the file is made, and the file before anything is opened.
+    for name in modules {
+        config.profile.module(name)?;
+    }
+    let mut file = new_private_file(path, "full reading")?;
+    let mut keep = |full: &read::FullRead| {
+        let text = serde_json::to_string_pretty(full).map_err(|e| e.to_string())? + "\n";
+        write_again(&mut file, &text).map_err(|e| {
+            format!(
+                "the full reading could not be written: {e}. Nothing more was asked; {} is not whole",
+                path.display()
+            )
+        })
+    };
+    let full = read::full_read(config, modules, &mut || links.open(), &mut keep)?;
+    aside(
+        "The file holds the VIN, serial numbers and settings. Keep it for yourself; `argamak report` \
+         writes a text that can be shared.\n",
+    );
+    Ok(full.summary(path))
 }
 
 /// Prints a result. The flag says whether everything asked for was read.

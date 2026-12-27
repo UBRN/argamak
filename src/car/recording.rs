@@ -8,11 +8,10 @@
 use super::config::Config;
 use super::cover::Cover;
 use super::error::CONNECTION_LOST;
-use crate::common::{Source, clean};
+use crate::common::{Source, clean, new_private_file};
 use crate::link::{Line, Target, Transport};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -48,18 +47,7 @@ impl Log {
 impl Recording {
     /// Makes the file. One that is there already is left alone.
     pub fn create(path: &Path, config: &Config) -> Result<Recording, String> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path);
-        let file = file.map_err(|e| match e.kind() {
-            io::ErrorKind::AlreadyExists => format!(
-                "{} is there already, and nothing is overwritten; name another file for the recording",
-                path.display()
-            ),
-            _ => format!("cannot make the recording {}: {e}", path.display()),
-        })?;
+        let file = new_private_file(path, "recording")?;
         let mut log = Log {
             file,
             started: Instant::now(),

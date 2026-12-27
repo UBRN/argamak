@@ -3,7 +3,7 @@
 use super::choice::identify_variant;
 use super::zones::{HIDDEN, holds_identity};
 use crate::car::{Config, Raw, Session};
-use crate::common::{Source, hex};
+use crate::common::{Source, ZoneId, hex};
 use crate::knowledge::{Module, VARIANT_IDENTIFIER};
 use crate::link::Transport;
 use serde::Serialize;
@@ -55,12 +55,18 @@ pub fn identify(
     show_identity: bool,
 ) -> Result<Identified, String> {
     let module = plan_identify(config, module_name)?;
+    read_identifiers(config, transport, module, &module.identify, show_identity)
+}
+
+pub(super) fn read_identifiers(
+    config: &Config,
+    transport: Box<dyn Transport>,
+    module: &Module,
+    dids: &[ZoneId],
+    show_identity: bool,
+) -> Result<Identified, String> {
     let mut session = Session::open(config, transport, module)?;
-    let reads: Vec<Raw> = module
-        .identify
-        .iter()
-        .map(|&did| session.read(did))
-        .collect();
+    let reads: Vec<Raw> = dids.iter().map(|&did| session.read(did)).collect();
     let closed = session.close()?;
 
     let (mut variant, mut variant_reason) = (None, None);

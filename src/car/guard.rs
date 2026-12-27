@@ -4,6 +4,9 @@
 /// confirmed, that is stored (08).
 pub const FAULT_MASK: u8 = 0x09;
 
+/// The number of the only freeze frame that the standard asks every car for.
+const FRAME: u8 = 0x00;
+
 /// A request that passed the guard. What it can be is written down in [`Allowed`] and nowhere else,
 /// so there is no way to make another one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +20,12 @@ enum Allowed {
     PermanentCodes,
     /// Current data, one parameter at a time.
     CurrentData(u8),
+    /// One value the car kept from the moment a fault was stored.
+    FreezeFrame(u8),
+    /// The results of the tests a car makes of its own parts, one monitor at a time.
+    TestResults(u8),
+    /// The vehicle number, the calibrations and the like, one kind at a time.
+    VehicleInfo(u8),
     /// One data identifier.
     Identifier(u16),
     /// Fault codes of one module that are active now or stored.
@@ -37,6 +46,9 @@ impl Request {
             [0x07] => Allowed::PendingCodes,
             [0x0A] => Allowed::PermanentCodes,
             [0x01, pid] => Allowed::CurrentData(pid),
+            [0x02, pid, FRAME] => Allowed::FreezeFrame(pid),
+            [0x06, monitor] => Allowed::TestResults(monitor),
+            [0x09, kind] => Allowed::VehicleInfo(kind),
             [0x22, high, low] => Allowed::Identifier(u16::from_be_bytes([high, low])),
             [0x19, 0x02, FAULT_MASK] => Allowed::ModuleCodes,
             [0x10, 0x01] => Allowed::DefaultSession,
@@ -47,6 +59,18 @@ impl Request {
 
     pub fn current_data(pid: u8) -> Request {
         Request(Allowed::CurrentData(pid))
+    }
+
+    pub fn freeze_frame(pid: u8) -> Request {
+        Request(Allowed::FreezeFrame(pid))
+    }
+
+    pub fn test_results(monitor: u8) -> Request {
+        Request(Allowed::TestResults(monitor))
+    }
+
+    pub fn vehicle_info(kind: u8) -> Request {
+        Request(Allowed::VehicleInfo(kind))
     }
 
     pub fn stored_codes() -> Request {
@@ -83,6 +107,9 @@ impl Request {
             Allowed::PendingCodes => 0x07,
             Allowed::PermanentCodes => 0x0A,
             Allowed::CurrentData(_) => 0x01,
+            Allowed::FreezeFrame(_) => 0x02,
+            Allowed::TestResults(_) => 0x06,
+            Allowed::VehicleInfo(_) => 0x09,
             Allowed::Identifier(_) => 0x22,
             Allowed::ModuleCodes => 0x19,
             Allowed::DefaultSession | Allowed::ExtendedSession => 0x10,
@@ -93,7 +120,10 @@ impl Request {
         let mut bytes = vec![self.service()];
         match self.0 {
             Allowed::StoredCodes | Allowed::PendingCodes | Allowed::PermanentCodes => {}
-            Allowed::CurrentData(pid) => bytes.push(pid),
+            Allowed::CurrentData(id) | Allowed::TestResults(id) | Allowed::VehicleInfo(id) => {
+                bytes.push(id);
+            }
+            Allowed::FreezeFrame(pid) => bytes.extend([pid, FRAME]),
             Allowed::Identifier(did) => bytes.extend(did.to_be_bytes()),
             Allowed::ModuleCodes => bytes.extend([0x02, FAULT_MASK]),
             Allowed::DefaultSession => bytes.push(0x01),
@@ -122,12 +152,13 @@ mod tests {
                 if service == 0x19 && len == 3 {
                     bytes.copy_from_slice(&[0x19, 0x02, FAULT_MASK]);
                 }
+                // A freeze frame is asked for with its number, and only number 0 passes: it is 0 here.
                 if Request::new(&bytes).is_ok() {
                     passed.insert(service);
                 }
             }
         }
-        let allowed = [0x01, 0x03, 0x07, 0x0A, 0x10, 0x19, 0x22];
+        let allowed = [0x01, 0x02, 0x03, 0x06, 0x07, 0x09, 0x0A, 0x10, 0x19, 0x22];
         assert_eq!(passed, BTreeSet::from(allowed));
     }
 
@@ -139,6 +170,9 @@ mod tests {
             Request::pending_codes(),
             Request::permanent_codes(),
             Request::current_data(0x0C),
+            Request::freeze_frame(0x0C),
+            Request::test_results(0x21),
+            Request::vehicle_info(0x02),
             Request::read_identifier(0xF190),
             Request::module_codes(),
             Request::default_session(),
@@ -177,9 +211,23 @@ mod tests {
         assert!(Request::new(&[0x14, 0xFF, 0xFF, 0xFF]).is_err());
     }
 
+    /// Clearing codes, controlling a part of the car, starting a routine, unlocking and writing.
+    #[test]
+    fn nothing_that_makes_a_car_do_something_passes() {
+        for service in [
+            0x04, 0x08, 0x11, 0x14, 0x27, 0x28, 0x2E, 0x2F, 0x31, 0x34, 0x3D, 0x85,
+        ] {
+            for len in 1..=8 {
+                let mut bytes = vec![0u8; len];
+                bytes[0] = service;
+                assert_eq!(Request::new(&bytes), Err(Refused), "{bytes:02X?}");
+            }
+        }
+    }
+
     #[test]
     fn extra_or_missing_bytes_are_refused() {
-        let bad: [&[u8]; 8] = [
+        let bad: [&[u8]; 14] = [
             &[],
             &[0x10],
             &[0x10, 0x03, 0x00],
@@ -188,6 +236,12 @@ mod tests {
             &[0x01, 0x0C, 0x0D],
             &[0x22, 0xF1],
             &[0x22, 0xF1, 0x90, 0xF1, 0x8C],
+            &[0x02, 0x0C],
+            &[0x02, 0x0C, 0x01],
+            &[0x06],
+            &[0x06, 0x01, 0x00],
+            &[0x09],
+            &[0x09, 0x02, 0x01],
         ];
         for bytes in bad {
             assert_eq!(Request::new(bytes), Err(Refused), "{bytes:02X?}");

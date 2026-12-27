@@ -61,13 +61,15 @@ impl Cover {
             .unwrap_or_default();
         let open = match bytes[..] {
             [0x22, high, low] => self.shown.contains(&u16::from_be_bytes([high, low])),
-            // codes, live values and sessions
-            [0x01 | 0x03 | 0x07 | 0x0A | 0x10 | 0x19, ..] => true,
+            // codes, live and kept values, test results and sessions
+            [0x01..=0x03 | 0x06 | 0x07 | 0x0A | 0x10 | 0x19, ..] => true,
+            // Of what a car says about itself only the list of what there is.
+            [0x09, kind] => kind.is_multiple_of(0x20),
             _ => false,
         };
         let repeated = match bytes.first() {
-            Some(0x22) => 3,
-            Some(0x01 | 0x10 | 0x19) => 2,
+            Some(0x02 | 0x22) => 3,
+            Some(0x01 | 0x06 | 0x09 | 0x10 | 0x19) => 2,
             _ => 1,
         };
         let begin = bytes.iter().take(repeated).enumerate();
