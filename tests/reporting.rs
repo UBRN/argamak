@@ -82,11 +82,11 @@ fn a_named_module_is_identified_and_a_safety_module_gives_its_codes() {
     };
     let report = report(&psa(), &["ivi", "abs"], open);
     assert!(found(&report, "module ivi").detail.contains("RCC"));
-    assert!(found(&report, "module abs").answered);
+    assert!(found(&report, "module abs fault codes").answered);
     // Only what was named is asked: there is no scan.
     let sent = log.lock().unwrap();
     for (header, asked) in [
-        ("ATSH 764", 1),
+        ("ATSH 764", 2), // for its kind, and for its codes
         ("ATSH 6AD", 1),
         ("ATSH 752", 0),
         ("ATSH 744", 0),
@@ -181,4 +181,64 @@ fn what_is_missing_is_asked_for_and_a_vin_is_refused() {
         "{error}"
     );
     assert_eq!(run(&["report", "--module", "engine"]).0, Some(1));
+}
+
+#[test]
+fn a_vehicle_number_is_refused_however_it_is_typed() {
+    let config = psa();
+    let refused = |text: &str| {
+        let about = About {
+            car: Some(text.into()),
+            ..About::default()
+        };
+        read::test_report(&config, about, &[], &mut || Ok(car(&[]) as _)).is_err()
+    };
+    for number in [
+        "Opel w0vzzz00000000001",
+        "W0V ZZZ 000 0000 0001",
+        "Opel W0V-ZZZ-00000000001",
+        "w0v zzz00000000001 Corsa",
+    ] {
+        assert!(refused(number), "{number}");
+    }
+    for car in [
+        "Peugeot 208 1.2 PureTech 130 EAT8",
+        "VW Passat Estate 2019",
+        "Mazda CX-5 2.2 AWD 2021",
+        "Renault Megane 4 1.5 dCi 110 2018",
+        "Opel Corsa-e 50 kWh 136 PS 2020",
+    ] {
+        assert!(!refused(car), "{car}");
+    }
+}
+
+#[test]
+fn an_adapter_that_drops_out_does_not_put_its_name_into_the_report() {
+    let mut opened = 0;
+    let mut open = || {
+        opened += 1;
+        match opened {
+            1 => Ok(vehicle(&[]) as Box<dyn Transport>),
+            _ => Err("cannot open /dev/cu.usbserial-JANE: gone".to_owned()),
+        }
+    };
+    let modules = ["bsi".to_owned()];
+    let report = read::test_report(&psa(), about(), &modules, &mut open).unwrap();
+    let text = serde_json::to_string(&report).unwrap();
+    assert!(!text.contains("JANE") && !text.contains("/dev"), "{text}");
+    assert!(
+        found(&report, "fault codes").detail.contains("again"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_unknown_kind_of_module_is_reported_without_its_bytes_and_with_its_codes() {
+    let unknown = "652 10 09 62 F0 80 12 34 56\r652 21 78 90 41 00 00 00 00";
+    let report = report(&psa(), &["bsi"], || vehicle(&[("22F080", unknown)]));
+    let body = found(&report, "module bsi");
+    assert!(!body.answered && body.detail.contains("no known kind"));
+    assert!(!body.detail.contains("12 34"), "{}", body.detail);
+    assert!(body.detail.contains("argamak identify"), "{}", body.detail);
+    assert!(found(&report, "module bsi fault codes").answered);
 }

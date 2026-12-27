@@ -4,6 +4,7 @@
 use super::{CodeList, faults, identify, live, module_faults, plan_faults, plan_identify, status};
 use crate::car::Config;
 use crate::common::Source;
+use crate::knowledge::VARIANT_IDENTIFIER;
 use crate::knowledge::definitions::data_looks_like_identity;
 use crate::link::{Target, Transport};
 use serde::Serialize;
@@ -39,10 +40,32 @@ pub struct TestReport {
 
 type Open<'a> = &'a mut dyn FnMut() -> Result<Box<dyn Transport>, String>;
 
+/// Whether somebody typed a vehicle number (VIN): 17 letters and digits, also in lower case or in
+/// groups. The last four are digits in most of them, and words of a car's name are left out, so
+/// that "208 1.2 PureTech 130" is not taken for one.
+fn holds_vehicle_number(text: &str) -> bool {
+    let is_word = |part: &str| part.len() >= 5 && part.chars().all(char::is_alphabetic);
+    let parts = text.split([' ', '-']);
+    let joined: String = parts
+        .map(|part| match is_word(part) {
+            true => "/".to_owned(),
+            false => part.to_ascii_uppercase(),
+        })
+        .collect();
+    let digits = |part: &[u8]| part.iter().filter(|b| b.is_ascii_digit()).count();
+    joined.as_bytes().windows(17).any(|part| {
+        // A VIN has no I, O or Q.
+        let fits = |b: &u8| b.is_ascii_alphanumeric() && !b"IOQ".contains(b);
+        part.iter().all(fits) && digits(&part[13..]) == 4 && digits(part) >= 6
+    })
+}
+
 impl About {
     fn check(&self) -> Result<(), String> {
-        let texts = [&self.car, &self.adapter].into_iter().flatten();
-        match texts.map(|text| text.as_bytes()).any(data_looks_like_identity) {
+        let mut texts = [&self.car, &self.adapter].into_iter().flatten();
+        let numbered =
+            |text: &String| data_looks_like_identity(text.as_bytes()) || holds_vehicle_number(text);
+        match texts.any(numbered) {
             true => Err(
                 "the description seems to hold a vehicle number (VIN) or a serial number; leave it \
                  out, because a report is public"
@@ -65,6 +88,11 @@ pub fn test_report(
         config.profile.module(name)?;
     }
     let state = status(config, open()?);
+    // The reason names the port or the adapter, and that can be a person's name.
+    let mut reopen = || {
+        open().map_err(|_| "the adapter could not be opened again after the first step".to_owned())
+    };
+    let open: Open = &mut reopen;
     let mut checks = Vec::new();
     let source = match state {
         Err(reason) => {
@@ -90,7 +118,7 @@ pub fn test_report(
                 checks.extend(live_values(config, open));
             }
             for name in modules {
-                checks.push(check(&format!("module {name}"), module(config, open, name)));
+                checks.extend(module(config, open, name));
             }
             state.source
         }
@@ -165,27 +193,46 @@ fn live_values(config: &Config, open: Open) -> Vec<Check> {
         .collect()
 }
 
-/// What a module says it is, or whether it gives its fault codes when that is all it is asked for.
-fn module(config: &Config, open: Open, name: &str) -> Result<String, String> {
-    if plan_identify(config, name).is_err() {
-        plan_faults(config, name)?;
-        let found = module_faults(config, open()?, name)?;
-        return match found.ok {
-            true => Ok("gave its fault codes".into()),
-            false => Err(or_unknown(found.reason)),
-        };
+/// What a module says it is, and whether it gives its fault codes, as far as the profile offers that.
+fn module(config: &Config, open: Open, name: &str) -> Vec<Check> {
+    let mut checks = Vec::new();
+    if plan_identify(config, name).is_ok() {
+        let kind = kind_of(config, open, name);
+        checks.push(check(&format!("module {name}"), kind));
     }
+    if plan_faults(config, name).is_ok() {
+        let gave = gives_codes(config, open, name);
+        checks.push(check(&format!("module {name} fault codes"), gave));
+    }
+    checks
+}
+
+fn gives_codes(config: &Config, open: Open, name: &str) -> Result<String, String> {
+    let found = module_faults(config, open()?, name)?;
+    match found.ok {
+        true => Ok("a complete list".into()),
+        false => Err(or_unknown(found.reason)),
+    }
+}
+
+fn kind_of(config: &Config, open: Open, name: &str) -> Result<String, String> {
     let found = identify(config, open()?, name, false)?;
     if let Some(variant) = found.variant {
         return Ok(format!("identified as {variant}"));
     }
-    if let Some(reason) = found.variant_reason {
-        return Err(format!("not identified: {reason}"));
-    }
+    let id = format!("{VARIANT_IDENTIFIER:04X}");
     let answered = found.identifiers.iter().filter(|one| one.ok).count();
-    let all = found.identifiers.len();
-    match answered {
-        0 => Err("gave none of its identification".into()),
-        _ => Ok(format!("gave {answered} of {all} identification values")),
+    match found.variant_reason {
+        // The full reason holds the bytes, and nobody knows what an unknown unit puts there.
+        Some(_) if found.identifiers.iter().any(|one| one.id == id && one.ok) => Err(format!(
+            "not identified: {id} was read, but it matches no known kind. `argamak identify {name}` \
+             shows its bytes"
+        )),
+        Some(reason) => Err(format!("not identified: {reason}")),
+        None if answered == 0 => Err("gave none of its identification".into()),
+        None => Ok(format!(
+            "gave {answered} of {} identification values",
+            found.identifiers.len()
+        )),
     }
 }

@@ -120,10 +120,20 @@ fn run(cli: Cli) -> Result<bool, String> {
             module,
         } => {
             let about = read::About { car, year, adapter };
-            let mut open = || config.target.open();
+            // The report leaves out why the adapter could not be opened again; the person sees it.
+            let mut opened = false;
+            let mut open = || {
+                let link = config.target.open();
+                if let Some(reason) = link.as_ref().err().filter(|_| opened) {
+                    eprintln!("not in the report: {}", clean(reason));
+                }
+                opened = true;
+                link
+            };
             let report = read::test_report(&config, about, &module, &mut open)?;
             eprintln!(
-                "Read the text before you post it: no VIN, plate, serial number or name belongs in it."
+                "Read the text before you post it: no VIN, plate, serial number or name belongs in it. \
+                 Argamak looks for a VIN only."
             );
             print(json, &report, text::report)
         }
