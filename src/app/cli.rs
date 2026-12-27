@@ -1,10 +1,10 @@
 //! The `argamak` command line: checks the arguments, runs one operation, prints one result.
 
-use super::args::{Cli, Command};
+use super::args::{Cli, Command, Headunit};
 use super::terminal::aside;
-use super::{Start, change_text, changing, mcp, text};
+use super::{Start, change_text, changing, headunit_text, mcp, text};
 use crate::car::{Config, Recording};
-use crate::common::{Source, clean, new_private_file, write_again};
+use crate::common::{clean, new_private_file, write_again};
 use crate::knowledge;
 use crate::link::{Target, Transport};
 use crate::read;
@@ -165,6 +165,19 @@ fn perform(cli: Cli, config: Config, links: &mut Links) -> Result<bool, String> 
             let diff = read::diff(&first, &second, config.zones_dir.as_deref())?;
             print(json, &diff, text::diff)
         }
+        Command::Headunit {
+            action: Headunit::Collect,
+        } => {
+            // A shell text, to be saved as it is: there is no JSON form of it.
+            let script = read::headunit::collect_text(&config)?;
+            print(false, &script, |script| ((*script).to_owned(), true))
+        }
+        Command::Headunit {
+            action: Headunit::Check { file, unit },
+        } => {
+            let result = read::headunit::check_report(&config, &file, unit.as_deref())?;
+            print(json, &result, headunit_text::head_unit)
+        }
         Command::Plan {
             module,
             zone,
@@ -316,7 +329,8 @@ fn name_the_place_of_a_mistake() {
 /// The error as the MCP tools give it.
 #[derive(Serialize)]
 struct Failure<'a> {
-    source: Source,
+    /// "simulator" or "vehicle", or "file" for a command about a file of a person.
+    source: &'a str,
     error: &'a str,
 }
 
@@ -326,7 +340,10 @@ pub fn main() -> ExitCode {
     let cli = Cli::parse();
     // Under `mcp`, stdout carries the protocol and nothing else.
     let json = cli.json && !matches!(cli.command, Command::Mcp);
-    let source = target(&cli).source();
+    let source = match cli.command {
+        Command::Headunit { .. } => "file",
+        _ => target(&cli).source().word(),
+    };
     match guarded(|| run(cli)) {
         Ok(true) => ExitCode::SUCCESS,
         // Part of what was asked for could not be read; the output says which.

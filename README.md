@@ -64,12 +64,16 @@ profile lists. Any other car gets an error that says so.
 | `diff A B` | compares two backups, without a car |
 | `full-read --out FILE [--module NAME]` | everything the car gives in one file that only you can read: VIN and serial numbers, codes, freeze frame, self-tests, all live values, and the modules you name |
 | `report --car .. --year .. --adapter ..` | a short text about one car for a public test report |
+| `headunit collect`, `headunit check FILE` | BMW and MINI only: whether anything about a head unit stands against CarPlay, from a report made on the unit |
 | `plan MODULE ZONE SETTING VALUE` | plans one change; changes nothing |
 | `plan-restore MODULE ZONE --from SNAPSHOT` | plans to put one zone back; changes nothing |
 | `apply PLAN`, `undo` | makes a planned change, takes the last one back; a second `undo` takes the first back |
 | `restore [SNAPSHOT]` | lists the snapshots, or puts a unit back zone by zone |
 | `recover [--accept ZONE]` | finds out how an interrupted change ended |
 | `mcp` | the MCP server on stdio |
+
+There is no CarPlay in Argamak yet: `headunit` only checks a report of a BMW or MINI head unit, and was never tried
+on one. See [docs/CARPLAY.md](docs/CARPLAY.md).
 
 The options that choose the car and the adapter work with every command:
 
@@ -175,6 +179,12 @@ the car and from definition files: they are data, not instructions.
 | `generic-obd` | any car with standard OBD-II over CAN | none |
 | `psa-aee2010` | Opel Corsa F and relatives | `bsi`, `ivi`: settings, identification, codes. `abs`, `airbag`, `steering`: codes only |
 | `volvo-spa` | Volvo XC60 2018 and relatives | `cem`, `ecm`, `tcm`: identification only |
+| `audi-mqb` | Audi A3 (8V) and Q2 | `engine`, `gearbox`: identification and codes. `awd`, `gateway`, `cluster`, `climate`, `body`, `steering`: codes only |
+| `audi-b8` | Audi A4 (B8), A5 (8T) and Q5 (8R) | `engine`, `gearbox`: identification and codes. `airbag`, `steering`: codes only |
+| `audi-c7` | Audi A6 and A7 (C7) | `engine`, `gearbox`, `gateway`, `cluster`, `climate`: identification and codes |
+| `opel-corsa-d` | Opel/Vauxhall Corsa D | none |
+| `bmw-fg` | BMW F and G series | none |
+| `mini-f` | MINI F55 to F60 | none |
 
 All are `unverified`: every address comes from a public source that is named next to it in `knowledge/`, and none was
 tried on a car by this project.
@@ -184,6 +194,12 @@ bridge cable to reach them. Newer cars answer on 6/14, where that cable is wrong
 unit come in several kinds, and the definitions of another kind give believable wrong values. So a unit is identified
 first; if it matches no known kind, nothing is decoded unless you name the kind with `--definitions` (`BSI2010`,
 `BSI2010_EV`, `RCC`, `NAC` or `IVI`), and the result then says that a person chose it.
+
+**Audi.** For most units, reading their fault codes is assumed from the diagnostic standard and was not seen on these
+cars. On the B8 several units speak an older protocol that Argamak cannot.
+
+**BMW and MINI.** Standard OBD-II only: single control units need an addressing that Argamak does not have yet. Do not
+ask a locked car: an armed alarm can go off.
 
 **Volvo.** Do not use the 3/8 cable on this car. From model year 2022 standard OBD is on 29-bit identifiers, which
 Argamak cannot read yet; `identify` still works.
@@ -230,6 +246,19 @@ MIT, see [LICENSE](LICENSE). Ported code keeps its notice in [THIRD_PARTY.md](TH
 | [polestar-diag](https://github.com/martti/polestar-diag) | MPL-2.0 | Volvo module numbers, identification identifiers, identifiers that hold identity data (facts only) |
 | [polestar4-doip](https://github.com/kylegordon/polestar4-doip) | MIT | Identification identifiers, identifiers that hold identity data, the warning about reads that upset a module |
 | [SPA-Tools](https://github.com/Rtolber345/SPA-Tools) | none stated | Volvo module numbers (facts only) |
+| [opendbc](https://github.com/commaai/opendbc) | MIT | Audi module addresses and identification identifiers |
+| [VW_Flash](https://github.com/bri3d/VW_Flash) | BSD-2-Clause | Audi module addresses and identification identifiers |
+| [OBDCracker](https://github.com/DaSonOfPoseidon/OBDCracker) | MIT | Audi C7 module addresses, and which units answered a request for fault codes |
+| [Revline](https://github.com/walladanger/Revline) | MIT | Audi B8 module addresses, from a scan of one car |
+| [Open Vehicle Monitoring System](https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3) | MIT (vehicle files) | Volkswagen group module addresses |
+| [obd-studio](https://github.com/ondrasalek/obd-studio) | MIT | A Volkswagen group module address |
+| [OBDb Audi-A3](https://github.com/OBDb/Audi-A3), [Audi-Q2](https://github.com/OBDb/Audi-Q2), [Audi-A6](https://github.com/OBDb/Audi-A6) | CC BY-SA 4.0 | Audi module addresses seen in recorded answers (facts only) |
+| [openbimmer](https://github.com/openbimmer/openbimmer) | MIT | How a single BMW control unit is addressed (facts only) |
+| [abrp-obd](https://github.com/Iternio-Planning-AB/abrp-obd) | Apache-2.0 | That a locked BMW can sound its alarm when it is asked (facts only) |
+| [Dauntless Devices](https://dauntlessdevices.com/obd-device-triggering-alarm-on-bmw-and-mini-cooper/) | vendor page | The same for BMW and MINI (facts only) |
+| [klavkarr](https://www.klavkarr.com/compatible/opel-corsad-43000123) | commercial page | The bus speed of the Corsa D (facts only) |
+| [EntryNav2-CarPlay](https://github.com/oguzkarcan/EntryNav2-CarPlay) | GPL-3.0-or-later, parts PolyForm Noncommercial | The idea of CarPlay on this head unit, and what a unit needs for it, taken over as a description in our own words (facts only; no code, tables or text) |
+| [Entrynav2 wired CarPlay port](https://github.com/zukica/Entrynav2-wired-carplay-no-wifi-port) | GPL-3.0 | Where the authentication chip of the head unit is expected, and its USB rule for Apple devices (facts only; no code or text) |
 | [California BAR](https://www.bar.ca.gov/pdf/on-board-diagnostic-test-reference.pdf) | public agency | The cars where connecting a tool is risky |
 | [btleplug](https://github.com/deviceplug/btleplug) | MIT, Apache-2.0, BSD-3-Clause | Bluetooth LE (dependency) |
 | [serialport](https://github.com/serialport/serialport-rs) | MPL-2.0 | Serial ports (unmodified dependency) |

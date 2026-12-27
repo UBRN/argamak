@@ -346,6 +346,14 @@ fn problems(path: &str, profile: &Profile, never: &[Never]) -> Vec<String> {
     if !["simulated", "unverified", "verified"].contains(&profile.status.as_str()) {
         found.push(format!("{path}: unknown status"));
     }
+    if let Some(unit) = &profile.carplay_unit {
+        if !path.starts_with("bmw/") && !path.starts_with("mini/") {
+            found.push(format!("{path}: carplay_unit is for BMW and MINI only"));
+        }
+        if unit.is_empty() {
+            found.push(format!("{path}: carplay_unit is empty"));
+        }
+    }
     let mut check = |name: String, evidence, sources, confirmed| {
         let entry = Entry {
             name,
@@ -429,6 +437,92 @@ fn what_the_profiles_offer() {
     // A key is a detail between the program and the unit, not something to show.
     let shown = serde_json::to_string(&psa).unwrap();
     assert!(!shown.contains("B4E0") && !shown.contains("coding_key"));
+}
+
+/// What the car families offer. An address that only a list for other cars backs is left out, so
+/// the names are spelled out.
+#[test]
+fn the_car_families_offer_only_what_their_sources_carry() {
+    let names = |profile: &Profile| -> Vec<String> {
+        profile.modules.iter().map(|m| m.name.clone()).collect()
+    };
+    let audi = [
+        (
+            "audi-mqb",
+            &[
+                "engine", "gearbox", "awd", "gateway", "cluster", "climate", "body", "steering",
+            ][..],
+        ),
+        ("audi-b8", &["engine", "gearbox", "airbag", "steering"]),
+        (
+            "audi-c7",
+            &["engine", "gearbox", "gateway", "cluster", "climate"],
+        ),
+    ];
+    for (id, wanted) in audi {
+        let profile = load(id).unwrap();
+        assert_eq!(names(&profile), wanted, "{id}");
+        // Whether a unit answers for its codes is mostly not known: the file has to say so.
+        assert!(
+            profile
+                .notes
+                .contains("assumed from the diagnostic standard"),
+            "{id}"
+        );
+        for module in &profile.modules {
+            assert!(
+                !module.safety || module.sources.len() >= 2,
+                "{id} {}",
+                module.name
+            );
+            let weak = ["module_scan.dart", "ConnorHowell"];
+            assert!(
+                !module
+                    .sources
+                    .iter()
+                    .any(|s| weak.iter().any(|w| s.contains(w))),
+                "{id} {}",
+                module.name
+            );
+        }
+    }
+    let mqb = load("audi-mqb").unwrap();
+    // The all-wheel drive clutch acts on how the car holds the road.
+    assert!(mqb.module("awd").unwrap().safety);
+    assert!(mqb.module("body").unwrap().identify.is_empty());
+    for name in ["cluster", "climate", "body"] {
+        let module = mqb.module(name).unwrap();
+        assert!(module.sources[0].contains("/OBDb/"), "{name}");
+        assert_eq!(module.origin, Origin::Fact, "{name}");
+        assert!(
+            !module.sources.iter().any(|s| s.contains("CarVWID3")),
+            "{name}"
+        );
+    }
+    let c7 = load("audi-c7").unwrap();
+    assert!(c7.notes.contains("gearbox and gateway units answer"));
+    for name in ["engine", "gearbox"] {
+        let module = c7.module(name).unwrap();
+        // The unit never gave its serial number to the project that read this car.
+        assert!(
+            !module.identify.contains(&0xF18C) && module.marks_identity(0xF18C),
+            "{name}"
+        );
+    }
+    assert!(load("audi-b9").is_err());
+    for id in ["opel-corsa-d", "bmw-fg", "mini-f"] {
+        assert!(load(id).unwrap().modules.is_empty(), "{id}");
+    }
+    for id in ["bmw-fg", "mini-f"] {
+        let profile = load(id).unwrap();
+        assert!(profile.notes.contains("addressing"), "{id}");
+        for text in [&profile.notes, profile.obd_note.as_ref().unwrap()] {
+            assert!(
+                text.contains("locked car") && text.contains("alarm"),
+                "{id}"
+            );
+        }
+    }
 }
 
 /// A small file that keeps the rules, to be spoiled.
@@ -645,6 +739,27 @@ fn entries_that_cannot_be_told_apart_are_rejected() {
     let found = with(second.replace("parts = [\"9999999980\"]", by_maker));
     assert!(found.contains("One and Two"), "{found}");
     assert_eq!(with(second.replace("9999999980", "8888888880")), "");
+}
+
+/// The head unit check is offered for two makes only.
+#[test]
+fn only_bmw_and_mini_name_a_head_unit_for_carplay() {
+    let unit = "carplay_unit = \"HU_X\"\n\n[[modules]]";
+    let text = GOOD.replacen("[[modules]]", unit, 1);
+    let found = judged(&text).join("; ");
+    assert!(found.contains("BMW and MINI only"), "{found}");
+    for (path, brand) in [("bmw/pebble.toml", "bmw"), ("mini/pebble.toml", "mini")] {
+        let text = text.replace("psa-pebble", &format!("{brand}-pebble"));
+        let found = judged_at(path, &text).join("; ");
+        assert!(!found.contains("BMW and MINI"), "{found}");
+        let empty = judged_at(path, &text.replace("HU_X", "")).join("; ");
+        assert!(empty.contains("carplay_unit is empty"), "{empty}");
+    }
+    for profile in all().unwrap() {
+        let named = ["bmw-fg", "mini-f"].contains(&profile.id.as_str());
+        let wanted = named.then_some("HU_ENTRYNAV2");
+        assert_eq!(profile.carplay_unit.as_deref(), wanted, "{}", profile.id);
+    }
 }
 
 /// The example that people copy has to be a good one.

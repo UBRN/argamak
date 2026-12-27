@@ -93,6 +93,12 @@ pub enum Command {
     },
     /// Compare two backups, without a car
     Diff { first: PathBuf, second: PathBuf },
+    /// Head unit of a BMW or MINI: whether anything stands against CarPlay on it,
+    /// from a report of the unit; no car and no adapter is used
+    Headunit {
+        #[command(subcommand)]
+        action: Headunit,
+    },
     /// Plan one change of one setting (simulator only); changes nothing
     Plan {
         module: String,
@@ -161,4 +167,17 @@ pub enum Command {
     },
     /// Serve MCP on stdio
     Mcp,
+}
+
+#[derive(Subcommand)]
+pub enum Headunit {
+    /// Print the shell text that collects the report; you run it on the head unit
+    Collect,
+    /// Judge a report that the text printed
+    Check {
+        file: PathBuf,
+        /// Name of the head unit, as a diagnostic tool shows it
+        #[arg(long)]
+        unit: Option<String>,
+    },
 }

@@ -8,6 +8,8 @@ mod choice;
 mod diff;
 mod faults;
 mod full;
+#[cfg(not(target_family = "wasm"))]
+pub mod headunit;
 mod identify;
 mod live;
 mod module_faults;

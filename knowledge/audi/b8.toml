@@ -1,0 +1,75 @@
+# Audi A4 (B8), A5 (8T) and Q5 (8R).
+#
+# How to read and add entries: docs/KNOWLEDGE.md. The parking brake and the front radar are left
+# out: the second source for them is a car on another platform.
+
+id = "audi-b8"
+name = "Audi A4 (B8), A5 (8T) and Q5 (8R)"
+status = "unverified"
+notes = "Addresses come from public projects. None of this was tried on a car by this project. On a 2014 A5 the instrument cluster, gateway, body and climate units use VW TP2.0, which argamak cannot speak. Reading the fault codes of one unit is assumed from the diagnostic standard: no source shows these units answering it."
+serial_note = "Audi modules are asked through the gateway on OBD pins 6/14."
+obd_note = "Check that the ignition is on and the adapter is seated. A newer car may answer standard OBD on 29-bit identifiers only, which argamak cannot read yet (not verified for Audi)."
+
+[[modules]]
+name = "engine"
+label = "Engine control"
+tx = "7E0"
+rx = "7E8"
+pins = "6/14"
+safety = false
+identify = ["F187", "F189"]
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/walladanger/Revline/blob/0fed8494221672dd168e4a5f95b812fcd3ef1381/packages/obd_core/test/fixtures/vag_module_map.json",
+    "https://github.com/commaai/opendbc/blob/38bf7e4dfdb7c31ef66bec2af7ef30f3ddf01331/opendbc/car/volkswagen/fingerprints.py#L1028",
+]
+
+[[modules]]
+name = "gearbox"
+label = "Transmission control"
+tx = "7E1"
+rx = "7E9"
+pins = "6/14"
+safety = false
+identify = ["F187", "F189"]
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/walladanger/Revline/blob/0fed8494221672dd168e4a5f95b812fcd3ef1381/packages/obd_core/test/fixtures/vag_module_map.json",
+    "https://github.com/commaai/opendbc/blob/38bf7e4dfdb7c31ef66bec2af7ef30f3ddf01331/opendbc/car/volkswagen/fingerprints.py#L1032",
+]
+
+[[modules]]
+name = "airbag"
+label = "Airbag"
+tx = "715"
+rx = "77F"
+pins = "6/14"
+safety = true
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/walladanger/Revline/blob/0fed8494221672dd168e4a5f95b812fcd3ef1381/packages/obd_core/test/fixtures/vag_module_map.json",
+    "https://github.com/commaai/opendbc/blob/38bf7e4dfdb7c31ef66bec2af7ef30f3ddf01331/opendbc/car/volkswagen/fingerprints.py#L1036",
+]
+
+[[modules]]
+name = "steering"
+label = "Power steering"
+tx = "712"
+rx = "77C"
+pins = "6/14"
+safety = true
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/walladanger/Revline/blob/0fed8494221672dd168e4a5f95b812fcd3ef1381/packages/obd_core/test/fixtures/vag_module_map.json",
+    "https://github.com/commaai/opendbc/blob/38bf7e4dfdb7c31ef66bec2af7ef30f3ddf01331/opendbc/car/volkswagen/fingerprints.py#L1039",
+]

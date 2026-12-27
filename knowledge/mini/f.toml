@@ -1,0 +1,16 @@
+# MINI F55 to F60: standard OBD-II only.
+#
+# Single control units are asked as on a BMW, on CAN identifier 6F1 with the unit's address as the
+# first data byte. Argamak cannot send that yet, so no module is listed:
+# https://github.com/openbimmer/openbimmer/blob/074b277a37027fb8ca3a3d2766a63df59573b741/docs/bmw-control-units.md?plain=1#L13-L17
+# Why a locked car is not asked:
+# https://github.com/Iternio-Planning-AB/abrp-obd/blob/cf63ab14e24c2248b3cfb0bd8fb637079742022c/README.md?plain=1#L30-L33
+# https://dauntlessdevices.com/obd-device-triggering-alarm-on-bmw-and-mini-cooper/
+
+id = "mini-f"
+name = "MINI F55 to F60"
+status = "unverified"
+# The head unit that `argamak headunit check` looks at (docs/CARPLAY.md). BMW and MINI only.
+carplay_unit = "HU_ENTRYNAV2"
+notes = "Standard OBD-II only: fault codes and live values from the emission related modules. Single control units need an addressing that argamak does not have yet. Do not ask a locked car: an armed alarm can go off."
+obd_note = "Check that the ignition is on and the adapter is seated. Do not ask a locked car: an armed alarm can go off."

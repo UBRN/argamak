@@ -19,6 +19,8 @@ mod changing;
 #[cfg(not(target_family = "wasm"))]
 pub mod cli;
 #[cfg(not(target_family = "wasm"))]
+mod headunit_text;
+#[cfg(not(target_family = "wasm"))]
 mod mcp;
 pub mod page;
 #[cfg(not(target_family = "wasm"))]

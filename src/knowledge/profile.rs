@@ -18,6 +18,10 @@ pub struct Profile {
     /// Said instead of the usual reasons when a real car does not answer
     /// standard OBD.
     pub obd_note: Option<String>,
+    /// The name a diagnostic tool shows for the head unit that CarPlay could be put on. BMW and MINI
+    /// only; under any other family the head unit check is not offered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carplay_unit: Option<String>,
     #[serde(default)]
     pub modules: Vec<Module>,
 }
