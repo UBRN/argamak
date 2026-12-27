@@ -1,0 +1,11 @@
+{
+  "_comment": "Hand-written test fixture. The zones are invented and match the simulator only.",
+  "tx_id": "764",
+  "rx_id": "664",
+  "zones": {
+    "A001": {"id": "Menu_Colour", "name": "Menu colour", "type": "hex", "form_type": "combobox", "byte": 0, "mask": "11111111",
+      "params": [{"value": "1", "name": "Blue"}, {"value": "2", "name": "Amber"}]},
+    "A002": {"id": "Phone_Mirroring", "name": "Phone mirroring", "type": "bool", "form_type": "checkbox", "byte": 0},
+    "F18C": {"id": "Unit_Serial", "name": "Unit serial", "type": "string_ascii", "form_type": "string", "byte": 0}
+  }
+}

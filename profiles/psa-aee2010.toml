@@ -1,0 +1,106 @@
+id = "psa-aee2010"
+name = "PSA AEE2010: Opel Corsa F and relatives"
+status = "unverified"
+notes = "Module addresses and zone definitions come from public projects and have not been tried on a car by this project."
+serial_note = "PSA module diagnostics are on OBD pins 3/8. An adapter that listens on pins 6/14 needs a bridge cable to reach them. For brakes and steering public sources disagree: they may answer on 6/14."
+
+[[modules]]
+name = "bsi"
+label = "Body computer (BSI)"
+tx = "752"
+rx = "652"
+pins = "3/8"
+zone_file = "BSI2010.json"
+identify = ["F080"]
+codes = true
+sources = ["https://github.com/Barracuda09/PyPSADiag/blob/main/json/BMF/BSI2010.json"]
+
+[[modules.fields]]
+zone = "F18C"
+identity = true
+
+[[modules.fields]]
+zone = "F190"
+identity = true
+
+# The multimedia unit exists in several kinds. Bytes 6-7 of F080 name the
+# supplier and bytes 19-22 the software variant; both must match. The RCC pair
+# was also seen in a reading published with PyPSADiag; the NAC and IVI pairs
+# rest on PSA-RE alone.
+[[modules]]
+name = "ivi"
+label = "Multimedia unit (RCC, NAC or IVI)"
+tx = "764"
+rx = "664"
+pins = "3/8"
+identify = ["F080"]
+codes = true
+sources = [
+    "https://github.com/Barracuda09/PyPSADiag/blob/main/json/TELEMAT/RCC.json",
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BTEL/RCC/ecu.yml",
+]
+
+[[modules.variants]]
+name = "RCC"
+zone_file = "RCC.json"
+supplier = "0003"
+software = ["00000434"]
+source = "https://github.com/prototux/PSA-RE/tree/master/diag/AEE2010.ev/BTEL/RCC"
+
+[[modules.variants]]
+name = "NAC"
+zone_file = "NAC.json"
+supplier = "000D"
+software = ["00002853", "00003113", "14785999", "15866399"]
+source = "https://github.com/prototux/PSA-RE/tree/master/diag/AEE2010.ev/BTEL/NAC"
+
+[[modules.variants]]
+name = "IVI"
+zone_file = "IVI.json"
+supplier = "006E"
+software = ["00000B28"]
+source = "https://github.com/prototux/PSA-RE/tree/master/diag/AEE2010.full/BTEL/IVI"
+
+[[modules.fields]]
+zone = "F18C"
+identity = true
+
+[[modules.fields]]
+zone = "F190"
+identity = true
+
+# Safety modules: fault codes only, one module at a time. They have no zone
+# definitions here and nothing of theirs can ever be changed.
+[[modules]]
+name = "abs"
+label = "Brakes and stability (ABS/ESP)"
+tx = "6AD"
+rx = "68D"
+codes = true
+sources = [
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/ABS/ESP90/ecu.yml",
+    "https://github.com/ludwig-v/arduino-psa-diag/blob/master/ECU_LIST.md",
+]
+
+[[modules]]
+name = "airbag"
+label = "Airbag"
+tx = "744"
+rx = "644"
+pins = "3/8"
+codes = true
+sources = [
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/RBG/RBG_SPEED_UDS/ecu.yml",
+    "https://github.com/ludwig-v/arduino-psa-diag/blob/master/ECU_LIST.md",
+]
+
+[[modules]]
+name = "steering"
+label = "Power steering"
+tx = "6B5"
+rx = "695"
+codes = true
+sources = [
+    "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/DAE/DAE_UDS/ecu.yml",
+    "https://github.com/Barracuda09/PyPSADiag/blob/main/json/DIRECTN/DAE_UDS.json",
+]

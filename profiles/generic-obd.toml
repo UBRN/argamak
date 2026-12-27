@@ -1,0 +1,4 @@
+id = "generic-obd"
+name = "Any car with standard OBD-II"
+status = "unverified"
+notes = "Standard OBD-II only: fault codes and live values from the emission related modules."

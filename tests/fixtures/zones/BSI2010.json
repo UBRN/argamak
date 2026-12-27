@@ -1,0 +1,23 @@
+{
+  "_comment": "Hand-written test fixture. The zones are invented and match the simulator only.",
+  "tx_id": "752",
+  "rx_id": "652",
+  "zones": {
+    "A001": {"id": "Daytime_Lamps", "name": "Daytime lamps", "type": "bool", "form_type": "checkbox", "byte": 0},
+    "A002": {"id": "Lamp_Delay", "name": "Lamp delay", "type": "hex", "form_type": "combobox", "byte": 0, "mask": "11111111",
+      "params": [{"value": "0", "name": "Off"}, {"value": "1", "name": "15 seconds"}, {"value": "2", "name": "30 seconds"}]},
+    "A003": {"id": "Tank_Size", "name": "Tank size in litres", "type": "int", "form_type": "string", "byte": 0},
+    "A004": {"id": "Comfort", "name": "Comfort options", "type": "raw", "form_type": "multi", "params": [
+      {"name": "Rain sensor", "byte": 0, "mask": "00000001", "form_type": "checkbox", "available_logic": "active_high"},
+      {"name": "Mirror folding", "byte": 0, "mask": "00000100", "form_type": "checkbox", "available_logic": "active_low"},
+      {"name": "Wiper interval", "byte": 1, "mask": "1111111111111111", "type": "int", "form_type": "string"}
+    ]},
+    "A005": {"id": "Calibration_Block", "name": "Calibration block", "type": "raw", "form_type": "string", "byte": 0},
+    "B001": {"id": "Workshop_Flag", "name": "Workshop flag", "type": "bool", "form_type": "checkbox", "byte": 0},
+    "B002": {"id": "Slow_Value", "name": "Slow value", "type": "int", "form_type": "string", "byte": 0},
+    "B003": {"id": "Locked_Value", "name": "Locked value", "type": "int", "form_type": "string", "byte": 0},
+    "B004": {"id": "Absent_Value", "name": "Absent value", "type": "int", "form_type": "string", "byte": 0},
+    "F18C": {"id": "Unit_Serial", "name": "Unit serial", "type": "string_ascii", "form_type": "string", "byte": 0},
+    "F190": {"id": "VIN", "name": "VIN", "type": "string_ascii", "form_type": "string", "byte": 0}
+  }
+}

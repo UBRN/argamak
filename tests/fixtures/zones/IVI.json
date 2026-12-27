@@ -1,0 +1,8 @@
+{
+  "_comment": "Hand-written test fixture. The zones are invented.",
+  "tx_id": "764",
+  "rx_id": "664",
+  "zones": {
+    "A001": {"id": "Other_Unit", "name": "A zone of the IVI unit", "type": "int", "form_type": "string", "byte": 0}
+  }
+}
