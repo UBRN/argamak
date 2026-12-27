@@ -6,7 +6,7 @@ use argamak::car::Config;
 use argamak::common::Source;
 use argamak::link::Transport;
 use argamak::read::{self, About, TestReport};
-use common::{Log, car, psa, vehicle};
+use common::{Log, car, psa, vehicle, with_session};
 use std::process::Command;
 
 fn about() -> About {
@@ -229,10 +229,12 @@ fn a_vehicle_number_is_refused_however_it_is_typed() {
     }
 }
 
-/// How often a report opens the adapter when the car gives these answers.
+/// How often a report opens the adapter when the car gives these answers. The extended session of the body
+/// computer is allowed, so that its way out can go wrong too.
 fn times_opened(faulty: &[(&str, &str)]) -> (usize, TestReport) {
     let mut opened = 0;
-    let report = report(&psa(), &["bsi", "abs"], || {
+    let config = with_session(psa(), "bsi");
+    let report = report(&config, &["bsi", "abs"], || {
         opened += 1;
         vehicle(faulty)
     });
@@ -249,7 +251,9 @@ fn one_connection_is_enough_for_a_whole_report() {
 #[test]
 fn a_step_that_leaves_the_connection_uncertain_gets_a_new_one_for_the_next() {
     let (opened, report) = times_opened(&[("0A", "STOPPED")]);
-    assert_eq!(opened, 2);
+    // Both rounds of the lists end like that, and what comes after them goes on.
+    assert_eq!(opened, 3);
+    assert!(found(&report, "stored fault codes").answered);
     assert!(!found(&report, "permanent fault codes").answered);
     assert!(found(&report, "live rpm").answered);
     assert!(found(&report, "module abs fault codes").answered);

@@ -6,7 +6,7 @@ use super::change_text::{self, Settled, Snapshots};
 use super::cli::print;
 use super::terminal::Person;
 use crate::change::{
-    Change, DISMISS_PHRASE, LIMITS, PlanView, Workshop, closing_phrase, recovery_phrase,
+    Change, DISMISS_PHRASE, LIMITS, NewCodes, PlanView, Workshop, closing_phrase, recovery_phrase,
 };
 use crate::common::{ZoneId, parse_zone_id};
 use std::collections::BTreeSet;
@@ -119,6 +119,7 @@ pub fn recover(start: Start, json: bool, accept: &[String]) -> Result<bool, Stri
         state: "nothing open",
         zone: None,
         text: "no change is open".into(),
+        codes: NewCodes::default(),
         notes: Vec::new(),
     };
     settle_change(&person, &mut shop, &accepted, &mut settled)?;
@@ -141,21 +142,17 @@ fn settle_change(
     };
     person.tell(&change_text::open_change(&open));
     let typed = ask(person, &recovery_phrase(open.zone_id, accepted))?;
-    match shop.recover(accepted, &typed) {
-        Ok(done) => {
-            (settled.state, settled.text) = (done.state, done.text);
-            settled.notes = done.notes;
-        }
+    let done = match shop.recover(accepted, &typed) {
+        Ok(done) => done,
         // It was looked at and nothing can prove it, so a person may close it on their own word.
         Err(reason) if shop.needs_a_word()? => {
             person.tell(&reason);
-            let typed = ask(person, &closing_phrase(open.zone_id))?;
-            settled.notes = shop.close_unknown(&typed)?;
-            settled.state = "closed without proof";
-            settled.text = "the change was closed without proof of what the unit holds".into();
+            shop.close_unknown(&ask(person, &closing_phrase(open.zone_id))?)?
         }
         Err(reason) => return Err(reason),
-    }
+    };
+    (settled.state, settled.text) = (done.state, done.text);
+    (settled.codes, settled.notes) = (done.codes, done.notes);
     settled.zone = Some(open.zone);
     Ok(())
 }

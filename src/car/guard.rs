@@ -9,6 +9,13 @@ const FRAME: u8 = 0x00;
 
 /// A request that passed the guard. What it can be is written down in [`Allowed`] and nowhere else,
 /// so there is no way to make another one.
+///
+/// The one for the extended session nobody can make outside of this layer. [`Session`](super::Session)
+/// sends it when a person allowed that for this unit:
+///
+/// ```compile_fail
+/// argamak::car::Request::extended_session();
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request(Allowed);
 
@@ -39,7 +46,8 @@ enum Allowed {
 pub struct Refused;
 
 impl Request {
-    /// Takes bytes only when they are one of the allowed requests.
+    /// Takes bytes only when they are one of the allowed requests. The one for the extended session is
+    /// refused, because bytes do not say whether a person allowed it.
     pub fn new(bytes: &[u8]) -> Result<Request, Refused> {
         Ok(Request(match *bytes {
             [0x03] => Allowed::StoredCodes,
@@ -52,7 +60,6 @@ impl Request {
             [0x22, high, low] => Allowed::Identifier(u16::from_be_bytes([high, low])),
             [0x19, 0x02, FAULT_MASK] => Allowed::ModuleCodes,
             [0x10, 0x01] => Allowed::DefaultSession,
-            [0x10, 0x03] => Allowed::ExtendedSession,
             _ => return Err(Refused),
         }))
     }
@@ -97,7 +104,7 @@ impl Request {
         Request(Allowed::DefaultSession)
     }
 
-    pub fn extended_session() -> Request {
+    pub(super) fn extended_session() -> Request {
         Request(Allowed::ExtendedSession)
     }
 
@@ -176,19 +183,19 @@ mod tests {
             Request::read_identifier(0xF190),
             Request::module_codes(),
             Request::default_session(),
-            Request::extended_session(),
         ] {
             let bytes = request.bytes();
             assert_eq!(bytes[0], request.service());
             assert_eq!(Request::new(&bytes), Ok(request), "{bytes:02X?}");
         }
+        assert_eq!(Request::extended_session().bytes(), [0x10, 0x03]);
     }
 
     #[test]
-    fn only_default_and_extended_sessions_pass_and_no_tester_present() {
+    fn only_the_default_session_passes_and_no_tester_present() {
         for sub in 0..=255u8 {
             let session = Request::new(&[0x10, sub]).is_ok();
-            assert_eq!(session, sub == 0x01 || sub == 0x03, "10 {sub:02X}");
+            assert_eq!(session, sub == 0x01, "10 {sub:02X}");
             assert!(Request::new(&[0x3E, sub]).is_err(), "3E {sub:02X}");
         }
     }

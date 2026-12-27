@@ -36,7 +36,7 @@ fn every_command_works() {
     // The simulator has a zone that refuses and one that is silent: status 3.
     let psa = ["--profile", "psa-aee2010", "--json"];
     let zones = json(&[&psa[..], &["zones", "bsi"]].concat(), 3);
-    assert_eq!(zones["session"], "extended");
+    assert_eq!(zones["session"], "default");
     json(&[&psa[..], &["zones", "bsi", "--zone", "A001"]].concat(), 0);
 
     let dir = std::env::temp_dir().join(format!("argamak-cli-{}", std::process::id()));
@@ -148,6 +148,146 @@ fn modules_are_identified_and_give_their_fault_codes() {
     assert_eq!(both.status.code(), Some(2));
     // Serial ports are listed without looking for Bluetooth devices.
     assert!(json(&["--json", "ports"], 0)["bluetooth_le"].is_null());
+}
+
+// ---- the extended session of one unit ----------------------------------------------------------
+
+const PSA: [&str; 3] = ["--profile", "psa-aee2010", "--json"];
+
+/// B001 is given in the extended session only.
+#[test]
+fn a_unit_that_is_named_may_be_asked_in_its_extended_session() {
+    let zone = |more: &[&str], code| {
+        let args = [&PSA[..], &["zones", "bsi", "--zone", "B001"], more].concat();
+        json(&args, code)
+    };
+    let refused = zone(&[], 3);
+    let reason = refused["zones"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("--special-session bsi"), "{reason}");
+    for name in ["bsi", "BSI"] {
+        let read = zone(&["--special-session", name], 0);
+        assert_eq!(read["session"], "extended");
+        assert_eq!(read["zones"][0]["ok"], true);
+    }
+    // Before the command as well, and once for each unit.
+    let first = [
+        &PSA[..],
+        &["--special-session", "bsi", "zones", "bsi", "--zone", "B001"],
+    ];
+    assert_eq!(json(&first.concat(), 0)["session"], "extended");
+
+    let dir = std::env::temp_dir().join(format!("argamak-special-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (out, file) = (dir.to_str().unwrap(), dir.join("full.json"));
+    let both = [
+        "--module",
+        "bsi",
+        "--module",
+        "ivi",
+        "--special-session",
+        "bsi",
+        "--special-session",
+        "ivi",
+    ];
+    for command in [
+        &["identify", "bsi", "--special-session", "bsi"][..],
+        &["backup", "bsi", "--out", out, "--special-session", "bsi"],
+        &["dtc", "--module", "bsi", "--special-session", "bsi"],
+        &[&["report"], &both[..]].concat(),
+        &[&["full-read", "--out", file.to_str().unwrap()], &both[..]].concat(),
+    ] {
+        let output = run(&[&PSA[..], command].concat());
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            matches!(output.status.code(), Some(0 | 3)) && !errors.contains("error"),
+            "{command:?}: {errors}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The adapter is not opened and no file is made. A port that is not there would be another error.
+#[test]
+fn a_wrong_name_behind_the_option_is_an_error_before_anything_is_opened() {
+    let dir = std::env::temp_dir().join(format!("argamak-wrong-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (out, full) = (dir.to_str().unwrap(), dir.join("full.json"));
+    let (record, full) = (dir.join("talk.txt"), full.to_str().unwrap());
+    let start = [
+        &PSA[..],
+        &["--port", "/dev/argamak-no-such-port", "--record"],
+        &[record.to_str().unwrap()],
+    ]
+    .concat();
+    for (command, unit, why) in [
+        // no unit of this profile
+        (&["zones", "bsi"][..], "gearbox", "unknown module"),
+        (&["identify", "bsi"], "", "unknown module"),
+        // people's safety hangs on it
+        (&["dtc", "--module", "abs"], "abs", "safety"),
+        (&["dtc", "--module", "airbag"], "AIRBAG", "safety"),
+        (&["report", "--module", "steering"], "steering", "safety"),
+        (
+            &["full-read", "--out", full, "--module", "abs"],
+            "abs",
+            "safety",
+        ),
+        (&["zones", "bsi"], "abs", "safety"),
+        // a unit that the command does not read
+        (&["zones", "bsi"], "ivi", "does not read"),
+        (&["identify", "ivi"], "bsi", "does not read"),
+        (&["backup", "bsi", "--out", out], "ivi", "does not read"),
+        (&["dtc", "--module", "bsi"], "ivi", "does not read"),
+        (&["report", "--module", "bsi"], "ivi", "does not read"),
+        (&["report"], "bsi", "does not read"),
+        (&["full-read", "--out", full], "bsi", "does not read"),
+        // a command that reads no unit by its name
+        (&["dtc"], "bsi", "does not read"),
+        (&["status"], "bsi", "does not read"),
+        (&["live", "rpm"], "bsi", "does not read"),
+    ] {
+        // The good name beside it does not help.
+        for more in [&[][..], &["--special-session", "bsi"]] {
+            let args = [&start[..], command, &["--special-session", unit], more].concat();
+            let error = json(&args, 1);
+            let error = error["error"].as_str().unwrap();
+            assert!(
+                error.contains(why) || !more.is_empty(),
+                "{command:?} {unit}: {error}"
+            );
+            assert!(
+                !error.contains("cannot open"),
+                "{command:?} {unit}: {error}"
+            );
+        }
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A yes counts for one command, so a server does not start with one, and a change needs none.
+#[test]
+fn commands_that_read_no_unit_refuse_the_option() {
+    for command in [
+        &["profiles"][..],
+        &["ports"],
+        &["mcp"],
+        &["restore"],
+        &["plan", "bsi", "2327", "welcome_light", "on"],
+        &["headunit", "collect"],
+    ] {
+        let output = run(&[
+            &["--profile", "psa-aee2010", "--special-session", "bsi"],
+            command,
+        ]
+        .concat());
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command:?}");
+        assert!(
+            errors.contains("--special-session") && output.stdout.is_empty(),
+            "{command:?}: {errors}"
+        );
+    }
 }
 
 #[test]

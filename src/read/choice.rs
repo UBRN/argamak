@@ -1,7 +1,7 @@
 //! Which definitions a module is read with. A module that comes in several kinds is identified first:
 //! the definitions of another kind give believable wrong values.
 
-use crate::car::{Config, Raw, Session};
+use crate::car::{Config, Memory, Raw, Session};
 use crate::common::{ZoneId, hex, parse_zone_id};
 use crate::knowledge::definitions::{self, ZoneFile, zone_file};
 use crate::knowledge::{Module, VARIANT_IDENTIFIER, Variant};
@@ -142,11 +142,15 @@ fn not_defined(module: &Module) -> String {
 /// Stands before the bytes of a unit that nobody knows, for whoever has to leave them out.
 pub(super) const BYTES: &str = "; its bytes: ";
 
+pub(super) fn unread_kind(reason: &str) -> String {
+    format!("F080 could not be read ({reason})")
+}
+
 /// What the module says it is, or why that is not known. The second part is
 /// for the person: it holds the raw bytes.
 pub(super) fn identify_variant<'a>(module: &'a Module, raw: &Raw) -> Result<&'a Variant, String> {
     match &raw.data {
-        Err(unread) => Err(format!("F080 could not be read ({})", unread.reason)),
+        Err(unread) => Err(unread_kind(&unread.reason)),
         Ok(data) => module.variant_of(data).ok_or_else(|| {
             let shown = match definitions::data_looks_like_identity(data) {
                 true => "hidden".to_owned(),
@@ -181,9 +185,10 @@ impl<'a> ZonePlan<'a> {
         mut self,
         config: &'a Config,
         transport: Box<dyn Transport>,
+        memory: &Memory,
     ) -> Result<Opened<'a>, String> {
         let module = self.module;
-        let mut session = Session::open(config, transport, module)?;
+        let mut session = Session::open_in(config, transport, module, memory)?;
         session.notes.append(&mut self.notes);
         let mut identified_by = None;
         let (index, chosen_by) = if module.variants.is_empty() {

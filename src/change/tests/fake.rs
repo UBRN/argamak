@@ -48,10 +48,18 @@ pub enum OnWrite {
 pub const OLD_FAULT: FaultCode = FaultCode([0x01, 0x71, 0x00]);
 pub const NEW_FAULT: FaultCode = FaultCode([0x90, 0x03, 0x00]);
 
+/// A whole list of codes.
+pub fn codes(codes: &[FaultCode]) -> FaultList {
+    FaultList {
+        codes: codes.iter().copied().collect(),
+        ..FaultList::default()
+    }
+}
+
 pub struct FakeUnit {
     pub id: UnitId,
     pub zones: BTreeMap<ZoneId, ZoneRead>,
-    pub faults: FaultRead,
+    pub faults: FaultList,
     pub conditions: Vec<Conditions>,
     pub ticking: BTreeSet<ZoneId>,
     pub on_write: OnWrite,
@@ -90,7 +98,7 @@ impl FakeUnit {
                 (ABSENT, ZoneRead::NotAvailable { code: 0x31 }),
                 (VIN, bytes(b"SECRETVIN")),
             ]),
-            faults: FaultRead::Codes(BTreeSet::from([OLD_FAULT])),
+            faults: codes(&[OLD_FAULT]),
             conditions: vec![good_conditions()],
             ticking: BTreeSet::new(),
             on_write: OnWrite::Store,
@@ -177,8 +185,12 @@ impl Unit for FakeUnit {
         })
     }
 
-    fn faults(&mut self) -> Result<FaultRead, LinkLost> {
-        self.step("faults".into(), |unit| unit.faults.clone())
+    fn faults(&mut self) -> FaultList {
+        let list = self.step("faults".into(), |unit| unit.faults.clone());
+        list.unwrap_or_else(|lost| FaultList {
+            lost: Some(lost),
+            ..FaultList::default()
+        })
     }
 
     fn conditions(&mut self) -> Result<Conditions, LinkLost> {
@@ -201,7 +213,7 @@ impl WritableUnit for FakeUnit {
                 OnWrite::Store | OnWrite::RefuseButStore => unit.set(zone, bytes),
                 OnWrite::StoreWithFault => {
                     unit.set(zone, bytes);
-                    unit.faults = FaultRead::Codes(BTreeSet::from([OLD_FAULT, NEW_FAULT]));
+                    unit.faults = codes(&[OLD_FAULT, NEW_FAULT]);
                 }
                 OnWrite::Ignore | OnWrite::Refuse => {}
                 OnWrite::StoreOther => unit.set(zone, &[0x00, 0x00]),

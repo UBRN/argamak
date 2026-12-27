@@ -9,6 +9,7 @@ use crate::link::ble::{self, Service};
 use crate::link::{Target, Transport};
 use crate::read;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
@@ -48,6 +49,7 @@ fn config(adapter: Option<String>) -> Result<Config, String> {
         profile: knowledge::load("generic-obd")?,
         zones_dir: None,
         definitions: None,
+        special_session: BTreeSet::new(),
     })
 }
 

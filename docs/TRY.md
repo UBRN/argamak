@@ -43,10 +43,11 @@ The first build downloads the dependencies and can take a few minutes. The two m
     ./target/release/argamak live rpm coolant_temp --samples 5
 
     source: simulator
-    rpm [7E8]: mean 806.4 rpm (min 802, max 812, count 5)
+    rpm [7E8]: mean 805.6 rpm (min 800, max 810, count 5)
     coolant_temp [7E8]: mean 83 degC (min 83, max 83, count 5)
 
-`7E8` is the control unit that answered, here the engine.
+`7E8` is the control unit that answered, here the engine. A list of fault codes is shown like this only when two separate
+readings agreed.
 
 ## 4. Look inside one module
 
@@ -55,9 +56,11 @@ A profile describes a family of cars. This one reads the codes of the brake modu
     ./target/release/argamak --profile psa-aee2010 dtc --module abs
 
     source: simulator
-    profile: psa-aee2010, module: abs, status mask 09
+    profile: psa-aee2010, module: abs, session: default, status mask 09
     C1234-56: active now, stored (status 09)
     U0100-00: stored (status 08)
+
+Above the result stands one more line: the brakes are a unit for safety, so their list is read twice at most.
 
 And the settings of the multimedia unit, with the small invented definitions that come with the source:
 
@@ -76,12 +79,19 @@ And the settings of the multimedia unit, with the small invented definitions tha
       hidden: may identify the car or a person (--show-identity shows it)
     note: profile psa-aee2010 is unverified: its decoded values have not been confirmed on a car by this project; check them against the car
 
-Try the body computer too. It refuses one zone and stays silent on another, so you can see how Argamak says that it
+Try the body computer too. It refuses two zones and stays silent on another, so you can see how Argamak says that it
 does not know:
 
     ./target/release/argamak --profile psa-aee2010 --zones-dir tests/fixtures/zones zones bsi
 
-Without `--zones-dir` this command stops: the definitions also say which zones there are.
+One of the two, B001, is given in a special diagnostic session only. Argamak does not open that by itself; you allow it for
+this unit:
+
+    ./target/release/argamak --profile psa-aee2010 --zones-dir tests/fixtures/zones --special-session bsi zones bsi
+
+Both commands end with the exit status 3, because a part could not be read ([README](../README.md#exit-status)).
+
+Without `--zones-dir`, and without `ARGAMAK_ZONES_DIR` in its place, this command stops: the definitions also say which zones there are.
 
 ## 5. Change a setting, and take it back
 
@@ -93,6 +103,7 @@ Settings can be changed in the simulator only. First a plan, which changes nothi
     profile: psa-aee2010, module: bsi
     zone 2327, welcome_light: off -> on
     bytes: 00 -> 01
+    the extended session of bsi is opened for this; it changes nothing by itself and ends by itself
     nothing was changed. To change it, a person runs this in a terminal before ...:
       argamak apply bsi-...-2327
 

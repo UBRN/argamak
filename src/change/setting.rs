@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn every_mask_old_byte_and_target_of_one_byte() {
-        for mask in 1..=0xFF_u64 {
+        let check_mask = |mask: u64| {
             for old_byte in 0..=0xFF_u8 {
                 let from = u64::from(old_byte) & mask;
                 for to in (0..=mask).filter(|to| to & !mask == 0 && *to != from) {
@@ -368,7 +368,13 @@ mod tests {
                     check_change(&field, &[0x00, old_byte, 0x02]);
                 }
             }
-        }
+        };
+        // More than a million changes, so the processors share the masks.
+        std::thread::scope(|all| {
+            for start in 1..=8 {
+                all.spawn(move || (start..=0xFF).step_by(8).for_each(check_mask));
+            }
+        });
     }
 
     #[test]

@@ -2,16 +2,20 @@
 
 mod common;
 
-use argamak::car::{Elm, ElmError, Request};
+use argamak::car::{Config, Elm, ElmError, Request};
 use argamak::common::Source;
 use argamak::link::sim::Simulator;
 use argamak::link::{Line, Target, Transport};
 use argamak::read::{self, CodeList, Zones};
-use common::{Log, fixtures, psa, scratch, sent_after, vehicle};
+use common::{Log, fixtures, psa, scratch, sent_after, vehicle, with_session};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+fn allowed() -> Config {
+    with_session(psa(), "bsi")
+}
 
 fn car(misbehave: &[(&str, &str)]) -> Simulator {
     *common::car(misbehave)
@@ -21,12 +25,14 @@ fn sim(misbehave: &[(&str, &str)]) -> Box<Simulator> {
     common::car(misbehave)
 }
 
+/// The body computer with its extended session allowed, so that what can go wrong there is tried too.
+/// What happens without that is in tests/special_session.rs.
 fn read_zones(
     car: Box<dyn Transport>,
     zone: Option<&str>,
     show_identity: bool,
 ) -> Result<Zones, String> {
-    let config = psa();
+    let config = allowed();
     let plan = read::plan_zones(&config, "bsi", zone)?;
     read::read_zones(&config, car, plan, show_identity)
 }
@@ -178,7 +184,7 @@ fn no_next_request_on_top_of_a_pending_one() {
 #[test]
 fn the_source_and_the_cable_note_follow_the_transport() {
     // A port in the configuration does not turn the simulator into a vehicle.
-    let labelled = argamak::car::Config {
+    let labelled = Config {
         target: Target::Serial {
             path: "/dev/not-opened".into(),
             speed: None,
@@ -458,7 +464,7 @@ fn identity_found_in_the_data_is_hidden_and_not_saved() {
     assert!(zones.zones[0].masked && zones.zones[0].raw.is_none());
 
     let dir = scratch("vin");
-    let written = read::save_backup(&psa(), sim(&[VIN_IN_A_BLOCK]), "bsi", &dir).unwrap();
+    let written = read::save_backup(&allowed(), sim(&[VIN_IN_A_BLOCK]), "bsi", &dir).unwrap();
     let text = std::fs::read_to_string(&written.file).unwrap();
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
     let saved = file["zones"].as_array().unwrap();
@@ -478,7 +484,7 @@ fn backup_is_private_skips_identity_and_diff_shows_the_change() {
         std::fs::create_dir(&dir).unwrap();
         let car = car(misbehave);
         let log = car.log();
-        let written = read::save_backup(&psa(), Box::new(car), "bsi", &dir).unwrap();
+        let written = read::save_backup(&allowed(), Box::new(car), "bsi", &dir).unwrap();
         let log = log.lock().unwrap();
         assert!(!log.iter().any(|c| c == "22F190" || c == "22F18C"));
         written
@@ -603,7 +609,7 @@ fn a_silent_module_leaves_no_backup() {
     ] {
         car.answer(&format!("22{did}"), "NO DATA");
     }
-    assert!(read::save_backup(&psa(), car, "bsi", &dir).is_err());
+    assert!(read::save_backup(&allowed(), car, "bsi", &dir).is_err());
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -723,7 +729,10 @@ fn unexpected_data_after_the_prompt_ends_the_connection() {
         let car = car(&[("22A001", &reply)]);
         let log = car.log();
         let zones = read_zones(Box::new(car), None, false).unwrap();
-        assert!(zones.zones[0].ok && !zones.complete, "{stray}");
+        // What the adapter says is not about the answer. Another answer of the unit is.
+        let of_adapter = !stray.starts_with("652");
+        assert_eq!(zones.zones[0].ok, of_adapter, "{stray}");
+        assert!(!zones.complete, "{stray}");
         assert_eq!(sent_after(&log, "22A001"), [""; 0], "{stray}");
     }
     // Blank space and a bare second prompt are harmless.
@@ -766,9 +775,9 @@ fn a_failed_return_to_the_default_session_makes_the_result_incomplete() {
     // refusal after that silence is asked twice.
     let unidentified = car(&[("1001", "NO DATA"), ("22F080", "NO DATA")]);
     let car = SilentOn::new(unidentified, "22B001", 3);
-    let named = argamak::car::Config {
+    let named = Config {
         definitions: Some("BSI2010".into()),
-        ..psa()
+        ..allowed()
     };
     let error = common::read_zones(&named, car, "bsi", Some("B001"))
         .err()
@@ -779,13 +788,13 @@ fn a_failed_return_to_the_default_session_makes_the_result_incomplete() {
     let mut refusing = car_with_every_zone_refused();
     refusing.answer("1001", "NO DATA");
     let dir = scratch("cleanup");
-    let error = read::save_backup(&psa(), Box::new(refusing), "bsi", &dir)
+    let error = read::save_backup(&allowed(), Box::new(refusing), "bsi", &dir)
         .err()
         .unwrap();
     assert!(error.contains("default session"), "{error}");
 
     let car = sim(&[("1001", "NO DATA")]);
-    let written = read::save_backup(&psa(), car, "bsi", &dir).unwrap();
+    let written = read::save_backup(&allowed(), car, "bsi", &dir).unwrap();
     assert_eq!(serde_json::to_value(&written).unwrap()["complete"], false);
     std::fs::remove_dir_all(dir).unwrap();
 }

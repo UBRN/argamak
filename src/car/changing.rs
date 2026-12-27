@@ -3,7 +3,6 @@
 
 use super::change_request::ChangeRequest;
 use super::error::ElmError;
-use super::guard::Request;
 use super::module::Session;
 use super::seed_key::answer;
 use crate::link::ChangeTransport;
@@ -17,8 +16,8 @@ impl Session<'_, dyn ChangeTransport> {
     }
 
     fn answer_seed(&mut self, coding_key: u16) -> Result<(), ElmError> {
-        self.ask(&Request::extended_session())?;
-        self.extended = true;
+        self.elm.begin();
+        self.enter_extended()?;
         let reply = self.elm.change(self.rx, &ChangeRequest::seed())?;
         let seed = reply
             .get(2..)
@@ -26,6 +25,11 @@ impl Session<'_, dyn ChangeTransport> {
         let seed = seed.ok_or(ElmError::Truncated)?;
         let request = ChangeRequest::answer(answer(seed, coding_key));
         self.elm.change(self.rx, &request).map(drop)
+    }
+
+    /// Why nothing more can be asked here, once the connection is uncertain.
+    pub fn lost(&self) -> Option<&str> {
+        self.elm.lost()
     }
 
     /// Sends a new value, once.

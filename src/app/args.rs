@@ -33,6 +33,11 @@ pub struct Cli {
     /// left out, fault codes and live values are not
     #[arg(long, global = true, value_name = "FILE")]
     pub record: Option<PathBuf>,
+    /// Allow the extended diagnostic session of this one unit, for this command: some units give a part of
+    /// their data only there. Ask the owner of the car first. Never for a safety unit. Can be
+    /// repeated, all before or all behind the command
+    #[arg(long, global = true, value_name = "UNIT")]
+    pub special_session: Vec<String>,
     /// Print JSON
     #[arg(long, global = true)]
     pub json: bool,

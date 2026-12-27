@@ -103,6 +103,387 @@ fn recover(shop: &mut Workshop) -> Result<argamak::change::Recovered, String> {
     shop.recover(&BTreeSet::new(), "recover zone 2327")
 }
 
+/// Lists of fault codes of the body computer: the one it always has (B1003-55), none, that one and a new
+/// one (P0171-00), and lists that contradict themselves: they name the status bits 01 and 08 as their own
+/// and give a code with others.
+const ONE_CODE: &str = "652 07 59 02 FF 90 03 55 08";
+const NO_CODE: &str = "652 03 59 02 FF 00 00 00 00";
+const NEW_CODE: &str = "652 10 0B 59 02 FF 90 03 55\r652 21 08 01 71 00 08 00 00";
+const CONTRADICTION: &str = "652 07 59 02 09 90 03 55 50";
+const NEW_AND_CONTRADICTION: &str = "652 10 0B 59 02 09 01 71 00\r652 21 08 90 03 55 50 00 00";
+const REFUSED: &str = "652 03 7F 19 11 00 00 00 00";
+/// The adapter starts again by itself right behind the list.
+const NEW_CODE_AND_RESTART: &str =
+    "652 10 0B 59 02 FF 90 03 55\r652 21 08 01 71 00 08 00 00\r\r>ELM327 v1.5";
+const LIST: &str = "190209";
+
+/// What a program is told about a change.
+fn told(result: &impl serde::Serialize) -> serde_json::Value {
+    serde_json::to_value(result).unwrap()
+}
+
+/// Switches the light on while the unit gives these lists of codes, one after the other. Two readings
+/// come before the write, and the others after it.
+fn with_lists(garage: &Garage, spoil: Spoil) -> (Result<argamak::change::Applied, String>, Log) {
+    let plan = garage.open().plan("bsi", &light("on")).unwrap();
+    let (mut shop, log) = garage.spoiled(spoil);
+    (shop.apply(&plan.plan, &mut yes), log)
+}
+
+/// Checks that the list is called not known, for this reason.
+fn assert_not_known(done: &argamak::change::Applied, why: &str) {
+    let reason = told(done)["fault_codes_unknown"].to_string();
+    assert!(reason.contains(why), "{reason}");
+    assert!(done.text.contains(why), "{}", done.text);
+    assert!(!done.text.contains("No new fault codes"), "{}", done.text);
+}
+
+#[test]
+fn a_list_of_codes_that_contradicts_itself_is_not_compared() {
+    let garage = Garage::new("doubtful-codes");
+    let (done, _) = with_lists(&garage, |car| car.answer(LIST, CONTRADICTION));
+    let done = done.unwrap();
+    assert_eq!(done.state, "verified");
+    assert_eq!(done.codes.new_fault_codes, None, "{}", done.text);
+    assert_not_known(&done, "bits it says it does not report");
+}
+
+#[test]
+fn new_codes_beside_a_contradiction_are_kept() {
+    let garage = Garage::new("doubtful-and-new");
+    let (done, _) = with_lists(&garage, |car| {
+        car.answer_first(LIST, ONE_CODE);
+        car.answer_first(LIST, ONE_CODE);
+        car.answer(LIST, NEW_AND_CONTRADICTION);
+    });
+    let done = done.unwrap();
+    assert_eq!(done.codes.new_fault_codes, Some(vec!["P0171-00".into()]));
+    assert_not_known(&done, "bits it says it does not report");
+}
+
+#[test]
+fn codes_without_a_list_from_before_the_change_may_be_new() {
+    for before in [REFUSED, CONTRADICTION] {
+        let garage = Garage::new("no-list-before");
+        let (done, _) = with_lists(
+            &garage,
+            match before {
+                REFUSED => |car: &mut Simulator| car.answer_first(LIST, REFUSED),
+                _ => |car: &mut Simulator| {
+                    car.answer_first(LIST, CONTRADICTION);
+                    car.answer_first(LIST, CONTRADICTION);
+                },
+            },
+        );
+        let done = done.unwrap();
+        assert_eq!(done.codes.new_fault_codes, None, "{}", done.text);
+        assert_eq!(told(&done)["maybe_new_fault_codes"][0], "B1003-55");
+        assert_not_known(&done, "before the change");
+        assert!(done.text.contains("B1003-55"), "{}", done.text);
+    }
+}
+
+#[test]
+fn where_no_code_is_none_is_new() {
+    let garage = Garage::new("none-at-all");
+    let (done, _) = with_lists(&garage, |car| {
+        car.answer_first(LIST, REFUSED);
+        car.answer(LIST, NO_CODE);
+    });
+    let done = done.unwrap();
+    assert_eq!(done.codes.new_fault_codes, Some(vec![]), "{}", done.text);
+    assert_eq!(told(&done)["fault_codes_unknown"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_list_that_is_refused_after_the_change_is_not_an_empty_one() {
+    let garage = Garage::new("refused-after");
+    let (done, _) = with_lists(&garage, |car| {
+        car.answer_first(LIST, ONE_CODE);
+        car.answer_first(LIST, ONE_CODE);
+        car.answer(LIST, REFUSED);
+    });
+    let done = done.unwrap();
+    assert_eq!(done.codes.new_fault_codes, None);
+    assert_not_known(&done, "refused");
+}
+
+/// One reading of three has a new code. The other two agree, and are no reason to forget it.
+#[test]
+fn a_code_that_was_seen_once_after_the_change_is_told() {
+    let garage = Garage::new("seen-once");
+    let (done, log) = with_lists(&garage, |car| {
+        for list in [ONE_CODE, ONE_CODE, NEW_CODE, ONE_CODE] {
+            car.answer_first(LIST, list);
+        }
+    });
+    let done = done.unwrap();
+    assert_eq!(times(&log, LIST), 5);
+    assert_eq!(told(&done)["maybe_new_fault_codes"][0], "P0171-00");
+    assert_eq!(done.codes.new_fault_codes, None);
+    assert_not_known(&done, "only one of 3 readings");
+}
+
+/// The empty list came once, as after bytes that were lost, and the next reading has the new code.
+#[test]
+fn one_good_looking_list_after_the_change_is_not_enough() {
+    let garage = Garage::new("lost-once");
+    let (done, _) = with_lists(&garage, |car| {
+        for list in [NO_CODE, NO_CODE, NO_CODE, NEW_CODE, NEW_CODE] {
+            car.answer_first(LIST, list);
+        }
+    });
+    let new = done.unwrap().codes.new_fault_codes.unwrap();
+    assert_eq!(new, ["P0171-00", "B1003-55"]);
+}
+
+#[test]
+fn a_connection_lost_between_two_readings_keeps_the_change_open_and_the_code() {
+    let garage = Garage::new("lost-between");
+    let (done, log) = with_lists(&garage, |car| {
+        for list in [ONE_CODE, ONE_CODE, NEW_CODE_AND_RESTART] {
+            car.answer_first(LIST, list);
+        }
+    });
+    let error = done.unwrap_err();
+    assert!(
+        error.contains("restarted by itself") && error.contains("stays open"),
+        "{error}"
+    );
+    assert!(error.contains("P0171-00"), "{error}");
+    assert_eq!(log.lock().unwrap().last().unwrap(), LIST);
+    assert_eq!(recover(&mut garage.open()).unwrap().state, "verified");
+}
+
+#[test]
+fn a_connection_lost_between_two_readings_before_the_change_stops_it() {
+    let garage = Garage::new("lost-before");
+    let (done, log) = with_lists(&garage, |car| car.answer_first(LIST, NEW_CODE_AND_RESTART));
+    let error = done.unwrap_err();
+    assert!(error.contains("nothing was written"), "{error}");
+    assert!(error.contains("P0171-00"), "{error}");
+    assert_eq!(times(&log, "2703") + times(&log, WRITE_LIGHT), 0);
+    assert!(garage.open().open_change().unwrap().is_none());
+    let (mut shop, _) = garage.spoiled(|car| car.answer_first(LIST, NEW_CODE_AND_RESTART));
+    let error = shop.plan("bsi", &light("on")).unwrap_err();
+    assert!(error.contains("P0171-00"), "{error}");
+    drop(shop);
+    // The unit is asked what it is, and gives its codes.
+    let (mut shop, _) = garage.spoiled(|car| car.answer_first("22F080", ONE_CODE));
+    let error = shop.plan("bsi", &light("on")).unwrap_err();
+    assert!(error.contains("B1003-55"), "{error}");
+}
+
+/// The third answer to two questions, right behind the last reading.
+#[test]
+fn a_list_that_comes_late_is_not_left_out() {
+    let garage = Garage::new("late-list");
+    let (done, _) = with_lists(&garage, |car| {
+        let late = format!("{ONE_CODE}\r\r>{NEW_CODE}");
+        for list in [ONE_CODE, ONE_CODE, ONE_CODE, &late] {
+            car.answer_first(LIST, list);
+        }
+    });
+    let error = done.unwrap_err();
+    assert!(
+        error.contains("P0171-00") && error.contains("stays open"),
+        "{error}"
+    );
+}
+
+/// Two empty lists, and then something that nobody asked for.
+#[test]
+fn a_connection_lost_behind_the_lists_is_no_reason_to_call_them_clean() {
+    let garage = Garage::new("late-value");
+    let (done, _) = with_lists(&garage, |car| {
+        let late = format!("{NO_CODE}\r\r>652 04 62 23 27 01 00 00 00");
+        for list in [NO_CODE, NO_CODE, NO_CODE, &late] {
+            car.answer_first(LIST, list);
+        }
+    });
+    let error = done.unwrap_err();
+    assert!(error.contains("Not everything was compared"), "{error}");
+    assert!(!error.contains("No new fault codes"), "{error}");
+}
+
+/// The body computer has none, and while it is closed it says that it has one.
+fn code_at_the_end(car: &mut Simulator) {
+    car.answer(LIST, NO_CODE);
+    car.answer(
+        "1001",
+        &format!("652 02 50 01 00 00 00 00 00\r\r>{ONE_CODE}"),
+    );
+}
+
+#[test]
+fn a_code_that_comes_while_the_unit_is_closed_is_told() {
+    let garage = Garage::new("late-at-close");
+    let (done, _) = with_lists(&garage, code_at_the_end);
+    let done = done.unwrap();
+    assert_eq!(done.state, "verified");
+    assert_eq!(done.codes.new_fault_codes, None);
+    assert_eq!(done.codes.maybe_new_fault_codes, ["B1003-55"]);
+    assert_not_known(&done, "readings");
+
+    // The last step of a restore, and an undo.
+    let garage = Garage::new("late-at-close-restore");
+    let snapshot = two_differences(&garage);
+    let (mut shop, _) = garage.spoiled(code_at_the_end);
+    let done = shop.restore(&snapshot, &mut |_| {}, &mut yes).unwrap();
+    assert_eq!(done.applied.len(), 2, "{:?}", done.stopped);
+    assert_not_known(&done.applied[1], "readings");
+    drop(shop);
+    let (mut shop, _) = garage.spoiled(code_at_the_end);
+    let done = shop.undo(&mut yes).unwrap();
+    assert!(told(&done)["notes"].to_string().contains("B1003-55"));
+    assert_not_known(&done, "before the change");
+}
+
+/// One reading of three before the write has a code, and nobody ever sees it again.
+#[test]
+fn a_code_that_was_seen_once_before_the_change_is_told() {
+    const SPOIL: Spoil = |car| {
+        car.answer_first(LIST, NEW_CODE);
+        car.answer(LIST, NO_CODE);
+    };
+    let garage = Garage::new("seen-before");
+    let (done, _) = with_lists(&garage, SPOIL);
+    let done = done.unwrap();
+    // Where no code is, none is new.
+    assert_eq!(done.codes.new_fault_codes, Some(vec![]));
+    let told_of_it = |text: &str| text.contains("P0171-00") && text.contains("only one of 3");
+    assert!(told_of_it(&done.text), "{}", done.text);
+
+    let (mut shop, _) = garage.spoiled(SPOIL);
+    let plan = shop.plan("bsi", &light("off")).unwrap();
+    assert!(told_of_it(&plan.notes.join(" ")), "{:?}", plan.notes);
+    drop(shop);
+    let (mut shop, _) = garage.spoiled(SPOIL);
+    let found = shop.restore(&plan.snapshot, &mut |_| {}, &mut yes).unwrap();
+    assert!(told_of_it(&found.notes.join(" ")), "{:?}", found.notes);
+    drop(shop);
+    // Also when zones are put back after that.
+    let garage = Garage::new("seen-before-restore");
+    let snapshot = two_differences(&garage);
+    let (mut shop, _) = garage.spoiled(SPOIL);
+    let found = shop.restore(&snapshot, &mut |_| {}, &mut yes).unwrap();
+    assert_eq!(found.applied.len(), 2, "{:?}", found.stopped);
+    assert!(told_of_it(&found.notes.join(" ")), "{:?}", found.notes);
+
+    // The connection broke at the write, so nothing was read after it.
+    let garage = Garage::new("seen-before-lost");
+    let (done, _) = with_lists(&garage, |car| {
+        SPOIL(car);
+        car.hang(WRITE_LIGHT);
+    });
+    let error = done.unwrap_err();
+    assert!(
+        told_of_it(&error) && !error.contains("may be new"),
+        "{error}"
+    );
+}
+
+/// A snapshot, and a unit with two zones that differ from it.
+fn two_differences(garage: &Garage) -> String {
+    for change in [light("on"), change(0x237A, "auto_lock_speed", "30")] {
+        let plan = garage.open().plan("bsi", &change).unwrap();
+        garage.open().apply(&plan.plan, &mut yes).unwrap();
+    }
+    garage.open().snapshots().unwrap()[0].snapshot.clone()
+}
+
+/// Whoever puts back several zones has to look before the next one, as after a new code.
+#[test]
+fn a_restore_stops_when_the_codes_after_a_step_are_not_known() {
+    let cases: [(Spoil, &str); 5] = [
+        (|car| car.answer(LIST, CONTRADICTION), "does not report"),
+        (|car| car.answer(LIST, REFUSED), "refused"),
+        // refused before the first step, which takes one reading, and given after it
+        (
+            |car| {
+                for list in [ONE_CODE, ONE_CODE, REFUSED] {
+                    car.answer_first(LIST, list);
+                }
+            },
+            "before the change",
+        ),
+        (
+            |car| {
+                for list in [ONE_CODE, ONE_CODE, ONE_CODE, ONE_CODE, NEW_CODE] {
+                    car.answer_first(LIST, list);
+                }
+            },
+            "only one of 3 readings",
+        ),
+        (
+            |car| {
+                for list in [ONE_CODE, ONE_CODE, ONE_CODE, ONE_CODE] {
+                    car.answer_first(LIST, list);
+                }
+                car.answer(LIST, NEW_AND_CONTRADICTION);
+            },
+            "does not report",
+        ),
+    ];
+    for (spoil, why) in cases {
+        let garage = Garage::new("restore-unknown");
+        let snapshot = two_differences(&garage);
+        let (mut shop, _) = garage.spoiled(spoil);
+        let done = shop.restore(&snapshot, &mut |_| {}, &mut yes).unwrap();
+        assert_eq!(done.plans.len(), 2, "{why}");
+        assert_eq!(done.applied.len(), 1, "{why}");
+        assert_not_known(&done.applied[0], why);
+        let stopped = done.stopped.unwrap();
+        assert!(stopped.contains("fault code"), "{why}: {stopped}");
+    }
+}
+
+#[test]
+fn an_undo_says_when_the_codes_are_not_known() {
+    let garage = Garage::new("undo-unknown");
+    let plan = garage.open().plan("bsi", &light("on")).unwrap();
+    garage.open().apply(&plan.plan, &mut yes).unwrap();
+    let (mut shop, _) = garage.spoiled(|car| car.answer(LIST, REFUSED));
+    let back = shop.undo(&mut yes).unwrap();
+    assert_eq!(
+        (back.state, &back.codes.new_fault_codes),
+        ("verified", &None)
+    );
+    assert_not_known(&back, "refused");
+}
+
+#[test]
+fn recover_says_when_the_codes_are_not_known() {
+    let cases: [(Spoil, Spoil, &str); 2] = [
+        // no list in the snapshot, and one now
+        (|car| car.answer(LIST, REFUSED), |_| {}, "before the change"),
+        (
+            |_| {},
+            |car| car.answer(LIST, CONTRADICTION),
+            "does not report",
+        ),
+    ];
+    for (before, now, why) in cases {
+        let garage = Garage::new("recover-unknown");
+        let plan = garage.open().plan("bsi", &light("on")).unwrap();
+        let (memory, spoil) = (garage.memory(), before);
+        let links = move || {
+            let mut car = Simulator::with_memory(Some(memory.clone()))?.parked();
+            spoil(&mut car);
+            car.hang(WRITE_LIGHT);
+            Ok(Box::new(car) as Box<dyn ChangeTransport>)
+        };
+        let mut shop = Workshop::with_links(garage.config(), &garage.0, Box::new(links)).unwrap();
+        shop.apply(&plan.plan, &mut yes).unwrap_err();
+        drop(shop);
+        let settled = recover(&mut garage.spoiled(now).0).unwrap();
+        assert_eq!(settled.state, "verified");
+        let reason = told(&settled)["fault_codes_unknown"].to_string();
+        assert!(reason.contains(why), "{reason}");
+        assert!(settled.text.contains(why), "{}", settled.text);
+    }
+}
+
 #[test]
 fn a_change_is_planned_applied_and_taken_back() {
     let garage = Garage::new("change");
@@ -121,7 +502,7 @@ fn a_change_is_planned_applied_and_taken_back() {
 
     let done = garage.open().apply(&plan.plan, &mut yes).unwrap();
     assert_eq!(done.state, "verified");
-    assert_eq!(done.new_fault_codes, Some(vec![]));
+    assert_eq!(done.codes.new_fault_codes, Some(vec![]));
     assert_eq!(garage.holds("bsi", "2327"), "01");
     // The supply voltage of the unit is another one at every look; that is expected.
     assert!(
@@ -590,11 +971,39 @@ fn a_zone_with_a_third_value_is_closed_by_a_person_and_can_then_be_restored() {
         .unwrap_err();
     assert!(error.contains("neither") && error.contains(word), "{error}");
     assert!(shop.close_unknown("yes").is_err());
-    shop.close_unknown(word).unwrap();
+    let closed = shop.close_unknown(word).unwrap();
+    assert_eq!(told(&closed)["state"], "closed without proof");
+    assert!(closed.codes.are_known(), "{}", closed.text);
     assert!(shop.open_change().unwrap().is_none());
     let done = shop.restore(&snapshot, &mut |_| {}, &mut yes).unwrap();
     assert_eq!(done.applied.len(), 1, "{:?}", done.stopped);
     assert_eq!(garage.holds("bsi", "2353"), "00");
+}
+
+#[test]
+fn what_recover_found_out_about_the_codes_stays_when_a_person_closes_the_change() {
+    let garage = Garage::new("third-value-codes");
+    third_value(&garage);
+    let (mut shop, _) = garage.spoiled(|car| {
+        for list in [NEW_CODE, ONE_CODE, ONE_CODE] {
+            car.answer_first(LIST, list);
+        }
+    });
+    let word = "close zone 2353 as unknown";
+    let error = shop
+        .recover(&BTreeSet::new(), "recover zone 2353")
+        .unwrap_err();
+    assert!(
+        error.contains("P0171-00") && error.contains(word),
+        "{error}"
+    );
+    let closed = told(&shop.close_unknown(word).unwrap());
+    assert_eq!(closed["maybe_new_fault_codes"][0], "P0171-00", "{closed}");
+    assert!(closed["new_fault_codes"].is_null(), "{closed}");
+    for said in ["fault_codes_unknown", "text"] {
+        let said = closed[said].to_string();
+        assert!(said.contains("only one of 3"), "{said}");
+    }
 }
 
 #[test]

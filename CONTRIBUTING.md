@@ -40,11 +40,12 @@ No one has tried Argamak on a real car yet. A report that says "it did not conne
 
         ./target/release/argamak --port /dev/cu.X --profile psa-aee2010 status
 
-   If the adapter gives no readable answer, add `--baud 115200`. Go on only if the output says `source: vehicle`.
-   Without `--port` it is the simulator that answers.
+   If the adapter gives no readable answer, add `--baud 115200`. Go on only if the output says `source: vehicle`,
+   a voltage and `car: answers`. Without `--port` or `--ble` it is the simulator that answers.
 4. Let Argamak write the report. It tries the standard fault codes and live values, and says what answered and what did
-   not, without values, fault codes or identity data. Name the modules you want to be asked; there is no scan. Each is
-   asked what it is and for its fault codes, not for its settings:
+   not, without live values, fault codes or identity data. Name the modules you want to be asked; there is no scan. Each is
+   asked what it is and for its fault codes, not for its settings. A module that refuses is a finding too; the option it
+   names, `--special-session`, is explained in [docs/SAFETY.md](docs/SAFETY.md#the-special-session):
 
         ./target/release/argamak --port /dev/cu.X --profile psa-aee2010 report \
             --car "Opel Corsa F" --year 2021 --adapter "name on the adapter" --module bsi

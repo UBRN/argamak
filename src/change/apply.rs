@@ -3,11 +3,11 @@
 use super::plan::{check_plan, phrase, refuse_open};
 use super::snapshot::{Difference, bytes, compare, identify, keep, same_unit, take};
 use super::{
-    Conditions, Context, Failure, Holds, LinkLost, Outcome, Refusal, Rules, Sent, Unit, Vault,
-    WritableUnit, WriteAnswer,
+    Conditions, Context, Failure, FaultList, Holds, LinkLost, Outcome, Refusal, Rules, Sent, Unit,
+    Vault, WritableUnit, WriteAnswer,
 };
 use crate::common::ZoneId;
-use crate::store::{ChangeState, FaultRead, Plan, Snapshot, ZoneRead};
+use crate::store::{ChangeState, Plan, Snapshot, ZoneRead};
 use std::collections::BTreeSet;
 
 /// Supply voltage allowed for a change. A 12 V unit is built to work from about 9 to 16 V. The lower limit keeps 3 V in
@@ -35,7 +35,7 @@ pub fn apply(
     plan: &Plan,
     typed: &str,
 ) -> Result<Outcome, Failure> {
-    let before = prepare(unit, vault, rules, context, plan, typed)?;
+    let (before, faults) = prepare(unit, vault, rules, context, plan, typed)?;
     // From here on the journal points at the snapshot from right before the write, not at the older one of the plan.
     let entry = Plan {
         snapshot: context.snapshot_name.clone(),
@@ -44,20 +44,22 @@ pub fn apply(
     vault.begin(&entry).map_err(Refusal::from)?;
 
     let (sent, link) = send(unit, plan);
-    let mut outcome = Outcome::new(&entry, sent);
+    let mut outcome = Outcome::new(&entry, sent, faults);
     // After a lost connection nothing more is sent, not even a question.
     let read = link.and_then(|()| read_back(unit, &entry, &mut outcome));
     // Both readings used one list of zones, so a zone that only the second one has is a surprise.
     let zones = before.zones.keys().copied().chain(unit.zones()).collect();
     let nothing = BTreeSet::new();
-    let read =
-        read.and_then(|()| compare_rest(unit, &before, zones, rules, &nothing, &mut outcome));
+    let read = read
+        .and_then(|()| compare_rest(unit, &before, zones, rules, &nothing, &mut outcome))
+        .and_then(|()| compare_faults(unit, &mut outcome));
     outcome.lost = read.err();
     record(vault, outcome, &[ChangeState::Verified])
 }
 
 /// Applies the plans of a restore in order, each with its own approval. It stops when `approve` gives nothing, at the
-/// first plan that is not verified, and after one that brought a new fault code. Only the last result can be an error.
+/// first plan that is not verified, and after one that brought a new fault code or whose codes are not known.
+/// Only the last result can be an error.
 pub fn apply_each(
     unit: &mut dyn WritableUnit,
     vault: &mut dyn Vault,
@@ -72,7 +74,7 @@ pub fn apply_each(
         };
         let context = &approval.context;
         results.push(apply(unit, vault, rules, context, plan, &approval.typed));
-        let clean = |outcome: &Outcome| outcome.new_faults.as_ref().is_none_or(Vec::is_empty);
+        let clean = |outcome: &Outcome| outcome.new_faults.as_ref().is_some_and(Vec::is_empty);
         if !results
             .last()
             .is_some_and(|last| last.as_ref().is_ok_and(clean))
@@ -83,7 +85,7 @@ pub fn apply_each(
     results
 }
 
-/// Every check before the journal entry. Returns the state right before the write, saved.
+/// Every check before the journal entry. Returns the state right before the write, saved, and the fault codes as they came.
 fn prepare(
     unit: &mut dyn WritableUnit,
     vault: &mut dyn Vault,
@@ -91,7 +93,7 @@ fn prepare(
     context: &Context,
     plan: &Plan,
     typed: &str,
-) -> Result<Snapshot, Refusal> {
+) -> Result<(Snapshot, FaultList), Refusal> {
     refuse_open(vault)?;
     let phrase = phrase(plan);
     if typed.trim() != phrase {
@@ -107,7 +109,7 @@ fn prepare(
     // The first voltage is read before the snapshot, the others after it: the time between them makes "stable" mean
     // something, and a flat battery is found before a long reading.
     let first = check_conditions(unit.conditions()?)?;
-    let before = take(unit, id, rules, context)?;
+    let (before, faults) = take(unit, id, rules, context)?;
     if bytes(&before, plan.zone)? != plan.old {
         return Err(Refusal::ChangedSince(plan.zone));
     }
@@ -120,7 +122,7 @@ fn prepare(
             "the supply voltage is not stable, it moved between {low} and {high} mV"
         )));
     }
-    Ok(before)
+    Ok((before, faults))
 }
 
 /// Returns the supply voltage when everything else is as it must be. A value that cannot be read counts as not met.
@@ -176,7 +178,7 @@ pub(super) fn read_back(
     Ok(())
 }
 
-/// Compares `zones` except the changed one with the snapshot, and then the fault codes.
+/// Compares `zones` except the changed one with the snapshot.
 pub(super) fn compare_rest(
     unit: &mut dyn Unit,
     before: &Snapshot,
@@ -196,10 +198,14 @@ pub(super) fn compare_rest(
             Difference::Unexpected => outcome.changed.push(zone),
         }
     }
-    if let (FaultRead::Codes(before), FaultRead::Codes(now)) = (&before.faults, unit.faults()?) {
-        outcome.new_faults = Some(now.difference(before).copied().collect());
-    }
     Ok(())
+}
+
+/// Reads the fault codes and compares them with those from before.
+pub(super) fn compare_faults(unit: &mut dyn Unit, outcome: &mut Outcome) -> Result<(), LinkLost> {
+    let now = unit.faults();
+    outcome.compare_faults(&now);
+    now.lost.map_or(Ok(()), Err)
 }
 
 /// Puts the state in the journal. Only a wanted state that is safely recorded is a success.

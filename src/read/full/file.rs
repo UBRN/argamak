@@ -2,6 +2,7 @@
 //! reason for what is missing.
 
 use super::super::choice::BYTES;
+use super::super::faults::NOT_YET;
 use super::super::{Faults, Identified, ModuleFaults, Status, Zones};
 use super::meaning::Reply;
 use crate::common::Source;
@@ -59,6 +60,18 @@ impl<T> Part<T> {
         }
     }
 
+    /// Looks at the data once more after `change`, as [`Part::new`] does.
+    pub(super) fn again(
+        &mut self,
+        change: impl FnOnce(&mut T),
+        missing: impl FnOnce(&T) -> Option<String>,
+    ) {
+        if let Some(mut data) = self.data.take() {
+            change(&mut data);
+            *self = Part::new(Ok(data), missing);
+        }
+    }
+
     fn went(&self, what: &str) -> Went {
         Went {
             what: what.to_owned(),
@@ -68,6 +81,7 @@ impl<T> Part<T> {
                 let shown = reason.split_once(BYTES).map(|(shown, _)| shown);
                 shown.unwrap_or(reason).to_owned()
             }),
+            session: None,
         }
     }
 }
@@ -75,7 +89,7 @@ impl<T> Part<T> {
 /// The start of a reading: what a file holds that was not finished.
 impl<T> Default for Part<T> {
     fn default() -> Part<T> {
-        Part::not_read("the reading did not get this far".into())
+        Part::not_read(NOT_YET.into())
     }
 }
 
@@ -116,6 +130,8 @@ pub struct Went {
     pub what: String,
     pub state: &'static str,
     pub reason: Option<String>,
+    /// The session a named module was asked in; `null` for the rest, and when nothing was read.
+    pub session: Option<&'static str>,
 }
 
 /// What may be shown of a full reading: what was read and what was not.
@@ -126,6 +142,8 @@ pub struct FullSummary {
     pub file: PathBuf,
     pub complete: bool,
     pub parts: Vec<Went>,
+    /// What a person has to know about the adapter and the car.
+    pub notes: Vec<String>,
 }
 
 impl FullRead {
@@ -142,9 +160,18 @@ impl FullRead {
         for one in &self.modules {
             let name = &one.module;
             parts.extend([
-                one.identification.went(&format!("{name}, identification")),
-                one.faults.went(&format!("{name}, fault codes")),
-                one.settings.went(&format!("{name}, settings")),
+                Went {
+                    session: one.identification.data.as_ref().map(|found| found.session),
+                    ..one.identification.went(&format!("{name}, identification"))
+                },
+                Went {
+                    session: one.faults.data.as_ref().map(|found| found.session),
+                    ..one.faults.went(&format!("{name}, fault codes"))
+                },
+                Went {
+                    session: one.settings.data.as_ref().map(|found| found.session),
+                    ..one.settings.went(&format!("{name}, settings"))
+                },
             ]);
         }
         let complete = |one: &Went| matches!(one.state, "whole" | "not offered");
@@ -154,6 +181,12 @@ impl FullRead {
             file: file.to_owned(),
             complete: self.finished && parts.iter().all(complete),
             parts,
+            notes: self
+                .adapter
+                .data
+                .iter()
+                .flat_map(|state| state.notes.clone())
+                .collect(),
         }
     }
 }

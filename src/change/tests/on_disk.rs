@@ -128,51 +128,59 @@ fn plan_apply_undo_and_restore() {
     assert!(disk.take_notes().is_empty());
 }
 
-/// Breaks the connection or kills the program at every single call, and starts again.
+/// Breaks the connection or kills the program at one call, and starts again. Says whether the unit then
+/// held the new value.
+fn crash_and_go_on(index: usize, when: When) -> bool {
+    let row = format!("call {index} {when:?}");
+    let place = Place::new();
+    let mut unit = FakeUnit::new();
+    let mut disk = place.start();
+    let plan = plan_lights(&mut unit, &mut disk, 1000, "s1");
+    unit.reconnect();
+    unit.fail_at = Some((index, when));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        go(&mut unit, &mut disk, 1010, "s2", &plan)
+    }));
+    assert!(!matches!(result, Ok(Ok(_))), "{row}");
+    drop(disk);
+
+    let mut disk = place.start();
+    unit.reconnect();
+    let outcome = good(settle(&mut unit, &mut disk));
+    assert_eq!(outcome.is_some(), index >= 17, "{row}");
+    assert_eq!(unit.writes(), 0, "{row}");
+    assert!(good(disk.open_change()).is_none(), "{row}");
+    let has_new = unit.holds(LIGHTS, &LIGHTS_ON);
+    if let Some(outcome) = outcome {
+        assert_eq!(outcome.holds == Holds::New, has_new, "{row}");
+    }
+    // The next step works from what the unit really holds.
+    let next = if has_new {
+        good(undo(&mut unit, &mut disk, &rules(), &at(2010, "s3")))
+    } else {
+        plan_lights(&mut unit, &mut disk, 2010, "s3")
+    };
+    good(go(&mut unit, &mut disk, 2020, "s4", &next));
+    assert_eq!(unit.holds(LIGHTS, &LIGHTS_ON), !has_new, "{row}");
+    has_new
+}
+
 #[test]
 fn after_a_crash_anywhere_recover_tells_the_truth_and_work_can_go_on() {
-    let mut stored = 0;
-    for index in 0..26 {
-        for when in [
-            When::Before,
-            When::After,
-            When::KilledBefore,
-            When::KilledAfter,
-        ] {
-            let place = Place::new();
-            let mut unit = FakeUnit::new();
-            let mut disk = place.start();
-            let plan = plan_lights(&mut unit, &mut disk, 1000, "s1");
-            unit.reconnect();
-            unit.fail_at = Some((index, when));
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                go(&mut unit, &mut disk, 1010, "s2", &plan)
-            }));
-            let row = format!("call {index} {when:?}");
-            assert!(!matches!(result, Ok(Ok(_))), "{row}");
-            drop(disk);
-
-            let mut disk = place.start();
-            unit.reconnect();
-            let outcome = good(settle(&mut unit, &mut disk));
-            assert_eq!(outcome.is_some(), index >= 17, "{row}");
-            assert_eq!(unit.writes(), 0, "{row}");
-            assert!(good(disk.open_change()).is_none(), "{row}");
-            let has_new = unit.holds(LIGHTS, &LIGHTS_ON);
-            if let Some(outcome) = outcome {
-                assert_eq!(outcome.holds == Holds::New, has_new, "{row}");
-            }
-            // The next step works from what the unit really holds.
-            let next = if has_new {
-                stored += 1;
-                good(undo(&mut unit, &mut disk, &rules(), &at(2010, "s3")))
-            } else {
-                plan_lights(&mut unit, &mut disk, 2010, "s3")
-            };
-            good(go(&mut unit, &mut disk, 2020, "s4", &next));
-            assert_eq!(unit.holds(LIGHTS, &LIGHTS_ON), !has_new, "{row}");
-        }
-    }
+    let ways = [
+        When::Before,
+        When::After,
+        When::KilledBefore,
+        When::KilledAfter,
+    ];
+    // Most of the time is spent waiting for the disk, so every call is tried side by side.
+    let stored: usize = std::thread::scope(|all| {
+        let calls: Vec<_> = (0..26)
+            .map(|index| all.spawn(move || ways.map(|when| crash_and_go_on(index, when))))
+            .collect();
+        let held = calls.into_iter().flat_map(|call| call.join().unwrap());
+        held.filter(|has_new| *has_new).count()
+    });
     assert!(stored > 10, "{stored}");
 }
 

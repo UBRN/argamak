@@ -3,6 +3,7 @@
 
 import { connect, hasBluetooth } from "./bluetooth.js";
 import { canRun, load } from "./core.js";
+import { faultLines } from "./words.js";
 
 /** Between two rounds of live values, so that a fast adapter does not keep the phone busy. */
 const PAUSE = 400;
@@ -62,17 +63,7 @@ function showStatus(found) {
 }
 
 function showFaults(found) {
-  const lists = [
-    ["Stored", found.stored],
-    ["Pending", found.pending],
-    ["Permanent", found.permanent],
-  ];
-  const lines = lists.flatMap(([name, list]) => {
-    const codes = list.codes?.join("  ");
-    if (list.ok) return [row(name, codes || "no codes")];
-    // Codes of a list that is not whole are shown as that.
-    return [row(name, codes ? `not whole: ${codes}. ${list.reason}` : `not known: ${list.reason}`, { wrong: true })];
-  });
+  const lines = faultLines(found).map(({ name, text, wrong }) => row(name, text, { wrong }));
   return [source(found), ...lines, ...notes(found)];
 }
 

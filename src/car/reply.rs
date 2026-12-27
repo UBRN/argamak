@@ -32,7 +32,13 @@ pub fn refusal(code: u8) -> String {
 }
 
 /// What units fill unused bytes of a frame with.
-const FILLER: [u8; 5] = [0x00, 0x55, 0xAA, 0xCC, 0xFF];
+pub(super) const FILLER: [u8; 5] = [0x00, 0x55, 0xAA, 0xCC, 0xFF];
+
+/// Whether there is nothing here but one of them.
+pub(super) fn is_filler(bytes: &[u8]) -> bool {
+    let first = bytes.first();
+    first.is_none_or(|first| FILLER.contains(first) && bytes.iter().all(|byte| byte == first))
+}
 
 /// Some cars count padding into the length of a mode 01 reply (seen: a Renault
 /// that appends AA to 0100). The data of standard OBD has a fixed length and comes
@@ -49,33 +55,55 @@ fn without_filler(service: u8, header: usize, mut message: Vec<u8>) -> Vec<u8> {
         return message;
     };
     let end = end.saturating_add(header);
-    if let Some(&[first, ref rest @ ..]) = message.get(end..)
-        && FILLER.contains(&first)
-        && rest.iter().all(|&byte| byte == first)
-    {
+    if message.get(end..).is_some_and(is_filler) {
         message.truncate(end);
     }
     message
 }
 
-/// The final answer in what one control unit sent for the request `sent`. Every message
-/// must belong to the request; "response pending" and "busy" may only come
-/// before it.
-pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmError> {
-    let (&service, asked) = sent.split_first().ok_or(ElmError::Mismatch)?;
-    // Bytes after the service that the unit repeats, and whether data must follow.
-    let (repeated, needs_data) = match service {
-        0x01 | 0x06 | 0x09 | 0x19 => (1, true),
+/// How the answer to a request begins: the service, and the bytes after it that the unit repeats. `None`
+/// for a request that is cut off.
+fn beginning(sent: &[u8]) -> Option<(u8, &[u8])> {
+    let (&service, asked) = sent.split_first()?;
+    let repeated = match service {
+        0x01 | 0x06 | 0x09 | 0x10 | 0x19 | 0x27 => 1,
         // The parameter and the number of the frame, or the identifier.
-        0x02 | 0x22 => (2, true),
-        0x10 => (1, false),
-        // The seed must come with 03; nothing comes with 04.
-        0x27 => (1, asked.first() == Some(&0x03)),
-        0x2E => (2, false),
-        _ => (0, false),
+        0x02 | 0x22 | 0x2E => 2,
+        _ => 0,
     };
-    let echo = asked.get(..repeated).ok_or(ElmError::Mismatch)?;
-    let positive = service.wrapping_add(0x40);
+    Some((service.wrapping_add(0x40), asked.get(..repeated)?))
+}
+
+/// Whether a message, or the first bytes of one, answers this request with something.
+pub(super) fn answers(sent: &[u8], message: &[u8]) -> bool {
+    let begins = |(positive, echo): (u8, &[u8])| {
+        let rest = message.strip_prefix(&[positive]);
+        rest.is_some_and(|rest| rest.starts_with(echo))
+    };
+    beginning(sent).is_some_and(begins)
+}
+
+/// Whether a message may be the answer to this request, as far as it goes.
+pub(super) fn may_answer(sent: &[u8], message: &[u8]) -> bool {
+    let fits = |(positive, echo): (u8, &[u8])| {
+        let mut both = message.iter().zip([&[positive][..], echo].concat());
+        both.all(|(is, wanted)| *is == wanted)
+    };
+    beginning(sent).is_some_and(fits)
+}
+
+/// The final answer in what one control unit sent for the request `sent`. Every message
+/// must belong to the request; "response pending" may only come before it. "Busy" is a final answer
+/// itself (ISO 14229: the unit did not do it), so nobody knows what one behind it is worth.
+pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmError> {
+    let (positive, echo) = beginning(sent).ok_or(ElmError::Mismatch)?;
+    let service = positive.wrapping_sub(0x40);
+    let needs_data = match service {
+        0x01 | 0x02 | 0x06 | 0x09 | 0x19 | 0x22 => true,
+        // The seed must come with 03; nothing comes with 04.
+        0x27 => echo == [0x03],
+        _ => false,
+    };
 
     let mut answer = None;
     let mut pending = false;
@@ -97,6 +125,9 @@ pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmEr
             }
             _ => return Err(ElmError::Mismatch),
         }
+    }
+    if busy && answer.is_some() {
+        return Err(ElmError::Contradicted);
     }
     answer.unwrap_or(Err(match (pending, busy) {
         (true, _) => ElmError::Pending,

@@ -3,28 +3,26 @@
 
 use super::GIVE_UP_AFTER;
 use super::command::AtCommand;
-use super::config::{Config, start};
+use super::config::{Config, start_in};
 use super::elm::Elm;
 use super::error::ElmError;
 use super::guard::Request;
+use super::memory::Memory;
+use super::stray::{Stray, answered_again};
 use crate::common::{Instant, Source, ZoneId};
 use crate::knowledge::{CanId, Module};
 use crate::link::Transport;
-use std::time::Duration;
-
-/// Requests for the extended session on one connection: the first, and two
-/// more for a module that fell back to the default one.
-const SESSION_REQUESTS: u8 = 3;
-
-/// A module leaves the extended session after five seconds without a request.
-/// Renew it with a second to spare.
-const SESSION_LIMIT: Duration = Duration::from_secs(4);
 
 /// The address every standard unit listens to, and the one the engine unit answers on.
 const EVERY_UNIT: CanId = CanId::standard(0x7DF);
 pub const ENGINE: CanId = CanId::standard(0x7E8);
 
+/// The vehicle number (VIN) in ISO 14229, and how many characters every one has (ISO 3779).
+const VEHICLE_NUMBER: ZoneId = 0xF190;
+const VEHICLE_NUMBER_LENGTH: usize = 17;
+
 /// What one module said for one request or identifier.
+#[derive(Clone)]
 pub struct Raw {
     pub did: ZoneId,
     pub session: Option<&'static str>,
@@ -43,10 +41,52 @@ pub struct Unread {
 /// How a module was left.
 pub struct Closed {
     pub source: Source,
-    pub extended: bool,
+    extended: bool,
     /// Why the module may not be back in its default session.
     pub cleanup: Option<String>,
+    /// Why nothing at all came from it.
+    pub silent: Option<String>,
     pub notes: Vec<String>,
+    /// What the whole command heard by then that was not taken as an answer.
+    pub strays: Vec<Stray>,
+}
+
+impl Closed {
+    /// "extended" if the module had to be asked for it.
+    pub fn session(&self) -> &'static str {
+        session_word(self.extended)
+    }
+
+    /// A reason for reading nothing, with what went wrong on the way out.
+    pub fn after(&self, reason: String) -> String {
+        match &self.cleanup {
+            Some(cleanup) => format!("{reason}; {cleanup}"),
+            None => reason,
+        }
+    }
+}
+
+/// Why what was read of an identifier is not believed after all: the module gave another answer later.
+pub fn taken_back(strays: &[Stray], module: &Module, did: ZoneId) -> Option<Unread> {
+    let again = answered_again(strays, &Request::read_identifier(did), module.rx);
+    again.then(|| ElmError::Contradicted.into())
+}
+
+/// How results name the two sessions.
+fn session_word(extended: bool) -> &'static str {
+    match extended {
+        true => "extended",
+        false => "default",
+    }
+}
+
+impl From<ElmError> for Unread {
+    fn from(error: ElmError) -> Unread {
+        Unread {
+            reason: error.to_string(),
+            error: Some(error),
+        }
+    }
 }
 
 /// Whether the error means that nothing at all came back from the module.
@@ -60,26 +100,33 @@ fn nothing_from_module(error: &ElmError) -> bool {
             | ElmError::Garbled
             | ElmError::Mismatch
             | ElmError::Empty
+            | ElmError::Contradicted
+            | ElmError::Unsettled
             | ElmError::BufferFull
     )
 }
 
 pub struct Session<'a, T: Transport + ?Sized = dyn Transport> {
-    config: &'a Config,
-    module: &'a Module,
+    pub(super) config: &'a Config,
+    pub(super) module: &'a Module,
     source: Source,
     pub(super) elm: Elm<T>,
     tx: CanId,
     pub(super) rx: CanId,
     pub(super) extended: bool,
+    /// Why it is not known whether the module is in the extended session: it was asked for, and no clear
+    /// answer came.
+    pub(super) unsure: Option<String>,
     /// When the last request the module answered was sent. Its five seconds
     /// run from no later than that, however late the answer was read.
-    heard: Instant,
-    session_requests: u8,
+    pub(super) heard: Instant,
+    pub(super) session_requests: u8,
     answered: bool,
+    /// How much the command had heard out of turn before this conversation.
+    earlier: usize,
     silent: u32,
     /// Why nothing more is asked.
-    stopped: Option<String>,
+    pub(super) stopped: Option<String>,
     last_error: Option<ElmError>,
     pub notes: Vec<String>,
 }
@@ -90,8 +137,19 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
         transport: Box<T>,
         module: &'a Module,
     ) -> Result<Session<'a, T>, String> {
+        Session::open_in(config, transport, module, &Memory::default())
+    }
+
+    /// The same for one of several conversations of a command, which share a memory.
+    pub fn open_in(
+        config: &'a Config,
+        transport: Box<T>,
+        module: &'a Module,
+        memory: &Memory,
+    ) -> Result<Session<'a, T>, String> {
         let (tx, rx) = (module.tx, module.rx);
-        let (mut elm, _) = start(transport)?;
+        let (mut elm, _) = start_in(transport, memory)?;
+        elm.module = Some(rx);
         let mut commands = Vec::new();
         if tx.is_extended() {
             commands.extend([
@@ -107,13 +165,23 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             AtCommand::FlowControlHeader(tx),
             AtCommand::FlowControlData,
             AtCommand::FlowControlOn,
-            AtCommand::FixedTiming,
-            AtCommand::LongTimeout,
         ]);
         for command in commands {
-            elm.configure(command).map_err(|e| e.to_string())?;
+            elm.configure(command).map_err(|e| match (command, &e) {
+                // Every answer is checked for its sender, so this is not about a wrong one: it is about a
+                // module that seems silent, and about a request that is sent for nothing.
+                (AtCommand::ReceiveFilter(_), ElmError::Unsupported(_)) => format!(
+                    "{e}. It tells the adapter which control unit to listen to. Without it the adapter may \
+                     show nothing of this module, or everything on the bus, so the module was not asked. \
+                     Status, fault codes and live values of standard OBD do not need it"
+                ),
+                _ => e.to_string(),
+            })?;
         }
+        elm.wait_longer().map_err(|e| e.to_string())?;
         let source = elm.source();
+        let heard = memory.heard();
+        let notes = [config.notes(source), heard.notes].concat();
         Ok(Session {
             config,
             module,
@@ -122,48 +190,47 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             tx,
             rx,
             extended: false,
+            unsure: None,
             heard: Instant::now(),
             session_requests: 0,
             answered: false,
+            earlier: heard.strays.len(),
             silent: 0,
             stopped: None,
             last_error: None,
-            notes: config.notes(source),
+            notes,
         })
     }
 
+    pub(super) fn is_safety(&self) -> bool {
+        self.module.safety
+    }
+
+    /// Asks within the question that was begun. A safety module is asked once: only for its list of codes is
+    /// there a second time, and that has rules of its own.
     pub(super) fn ask(&mut self, request: &Request) -> Result<Vec<u8>, ElmError> {
         let sent = Instant::now();
-        let reply = self.elm.request_from(self.rx, request);
+        let reply = self.elm.ask_one(self.rx, request, !self.module.safety);
         if !reply.as_ref().is_err_and(nothing_from_module) {
             self.heard = sent;
         }
         reply
     }
 
-    /// Opens the extended session again if the module may have left it.
-    fn keep_session(&mut self) -> Result<(), String> {
-        if !self.extended || self.heard.elapsed() < SESSION_LIMIT {
-            return Ok(());
-        }
-        match self.ask(&Request::extended_session()) {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                // A plain refusal is certain; anything else is not.
-                if !matches!(e, ElmError::Negative(_)) {
-                    self.elm.abandon(&e);
-                }
-                Err(format!("the extended session could not be kept: {e}"))
-            }
-        }
+    /// The session the module was last asked in.
+    fn session(&self) -> &'static str {
+        session_word(self.extended)
     }
 
-    /// One request, in the default session unless the module refuses it there.
+    /// One request, in the default session unless the module refuses it there and a person allowed the
+    /// extended one.
     /// Gives the session used and the positive reply.
     pub fn request(
         &mut self,
         request: &Request,
     ) -> (Option<&'static str>, Result<Vec<u8>, Unread>) {
+        // Whatever makes it ask again below draws on one limit.
+        self.elm.begin();
         if self.stopped.is_none() {
             self.stopped = self.keep_session().err();
         }
@@ -177,16 +244,18 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
                 }),
             );
         }
+        let before = self.elm.requests();
         let mut reply = self.ask(request);
         // A refusal does not say what it refuses. Right after silence it may be
         // the late answer to the request before, so it is asked again.
-        if self.silent > 0 && matches!(reply, Err(ElmError::Negative(_))) {
+        let refused = matches!(reply, Err(ElmError::Negative(_)));
+        if self.silent > 0 && refused && !self.module.safety && self.elm.may_go_on() {
             reply = self.ask(request);
         }
-        if self.extended_may_help(&reply) && self.open_extended() {
+        if self.extended_may_help(&reply) && self.elm.may_go_on() && self.open_extended() {
             reply = self.ask(request);
         }
-        let session = if self.extended { "extended" } else { "default" };
+        let session = self.session();
         if reply.as_ref().is_err_and(nothing_from_module) {
             self.silent = self.silent.saturating_add(1);
         } else {
@@ -204,57 +273,17 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
         // A module that has answered is powered and wired, so silence now is about this request.
         let reply = reply.map_err(|e| Unread {
             reason: match self.answered {
-                true => self.config.explain_later(self.source, &e),
+                // How it was left says so.
+                true if self.unsure.is_some() => e.to_string(),
+                true => {
+                    let about = self.config.about_session(self.module, self.extended, &e);
+                    self.config.explain_later(self.source, &e) + &about
+                }
                 false => self.config.explain(self.source, &e),
             },
-            error: Some(e),
+            error: (self.elm.requests() > before).then_some(e),
         });
         (Some(session), reply)
-    }
-
-    /// Whether a refusal is one the extended session may lift. Never on a
-    /// safety module: its refusal stands.
-    fn extended_may_help(&self, reply: &Result<Vec<u8>, ElmError>) -> bool {
-        if self.module.safety {
-            return false;
-        }
-        match reply {
-            Err(ElmError::Negative(0x22 | 0x31 | 0x33)) => self.session_requests == 0,
-            // "not in this session": also from a module that fell back.
-            Err(ElmError::Negative(0x7E | 0x7F)) => {
-                let fell_back = self.extended && self.session_requests < SESSION_REQUESTS;
-                self.session_requests == 0 || fell_back
-            }
-            _ => false,
-        }
-    }
-
-    /// Asks for the extended session. True when the module is in it.
-    fn open_extended(&mut self) -> bool {
-        self.session_requests = self.session_requests.saturating_add(1);
-        if self.extended {
-            self.notes
-                .push("the module left the extended session; it was asked for again".into());
-        }
-        match self.ask(&Request::extended_session()) {
-            Ok(_) => {
-                self.extended = true;
-                self.stopped = self.keep_session().err();
-                self.stopped.is_none()
-            }
-            Err(e @ ElmError::Negative(_)) => {
-                self.notes
-                    .push(format!("the extended session was not opened: {e}"));
-                false
-            }
-            Err(e) => {
-                let unknown = format!("it is not known whether the session opened: {e}");
-                self.notes.push(unknown.clone());
-                self.stopped = Some(unknown);
-                self.elm.abandon(&e);
-                false
-            }
-        }
     }
 
     pub fn read(&mut self, did: ZoneId) -> Raw {
@@ -264,11 +293,18 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             session,
             data: reply.and_then(|message| {
                 // the service and the identifier come before the data
-                let data = message.get(3..).map(<[u8]>::to_vec);
-                data.ok_or_else(|| Unread {
-                    reason: ElmError::Truncated.to_string(),
-                    error: Some(ElmError::Truncated),
-                })
+                let data = message.get(3..).ok_or(ElmError::Truncated)?;
+                if did == VEHICLE_NUMBER && data.len() < VEHICLE_NUMBER_LENGTH {
+                    return Err(Unread {
+                        reason: format!(
+                            "only {} of the {VEHICLE_NUMBER_LENGTH} characters of a vehicle number \
+                             (VIN) came",
+                            data.len()
+                        ),
+                        error: Some(ElmError::Truncated),
+                    });
+                }
+                Ok(data.to_vec())
             }),
         }
     }
@@ -293,22 +329,31 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
         self.elm.voltage()
     }
 
-    /// Closes and gives the reason for reading nothing, with what went wrong
-    /// on the way out.
+    /// Listens behind the last answer, for a conversation that may go on: what comes late would otherwise
+    /// be left out.
+    pub fn listen(&mut self) {
+        self.elm.end();
+    }
+
+    /// Closes and gives the reason for reading nothing. That the module said nothing at all comes first.
     pub fn give_up(self, reason: String) -> String {
-        match self.close() {
-            Err(silent) => silent,
-            Ok(closed) => match closed.cleanup {
-                Some(cleanup) => format!("{reason}; {cleanup}"),
-                None => reason,
-            },
+        let closed = self.leave();
+        closed.after(closed.silent.clone().unwrap_or(reason))
+    }
+
+    /// [`Session::leave`], and a module that never said anything is an error.
+    pub fn close(self) -> Result<Closed, String> {
+        let closed = self.leave();
+        match &closed.silent {
+            None => Ok(closed),
+            Some(silent) => Err(closed.after(silent.clone())),
         }
     }
 
     /// Leaves the module as it was found; it would also fall back by itself.
-    /// A module that never answered is an error.
-    pub fn close(mut self) -> Result<Closed, String> {
-        let mut cleanup = None;
+    pub fn leave(mut self) -> Closed {
+        let mut cleanup = self.unsure.take();
+        self.elm.begin();
         if self.extended
             && let Err(e) = self.ask(&Request::default_session())
         {
@@ -318,23 +363,26 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             self.notes.push(text.clone());
             cleanup = Some(text);
         }
-        if !self.answered {
-            let error = self.last_error.unwrap_or(ElmError::NoData);
-            let mut text = format!(
+        self.elm.end();
+        let strays = self.elm.memory.heard().strays;
+        // What came too late to be an answer is something too.
+        let mut late = strays.iter().skip(self.earlier);
+        let spoke = self.answered || late.any(|stray| stray.from() == Some(self.rx));
+        let error = self.last_error.unwrap_or(ElmError::NoData);
+        let silent = (!spoke).then(|| {
+            format!(
                 "module {} did not answer: {}",
                 self.module.name,
                 self.config.explain(self.source, &error)
-            );
-            if let Some(cleanup) = cleanup {
-                text = format!("{text}; {cleanup}");
-            }
-            return Err(text);
-        }
-        Ok(Closed {
+            )
+        });
+        Closed {
+            strays,
             source: self.source,
             extended: self.extended,
             cleanup,
+            silent,
             notes: self.notes,
-        })
+        }
     }
 }

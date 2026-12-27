@@ -71,7 +71,7 @@ One `[[modules]]` block for each control unit, with `sources`, `origin` and `evi
 | `identify` | no | identification identifiers to read, only from F080 to F1FF |
 | `identity` | no | zones whose content must stay hidden, such as F190 (the VIN) and F18C (the serial number). Both are needed when the settings of the module can be read |
 | `codes` | no | `true` if its fault codes may be read |
-| `safety` | yes | `true` for brakes, stability, steering, airbag and driver assistance, otherwise `false`. A test looks at the name and the label, but it cannot know every name: when in doubt, say `true`. Give such a module `codes = true` or nothing, and name two sources |
+| `safety` | yes | `true` for brakes, stability, steering, airbag and driver assistance, otherwise `false`. A test looks at the name and the label, but it cannot know every name: when in doubt, say `true`. Its list of codes is then read twice at most, and no special session is ever opened. Give such a module `codes = true` or nothing, and name two sources |
 | `live` | no | zones that change by themselves, such as a voltage or a counter |
 | `zone_file` | no | name of a definition file in a PyPSADiag copy, when the unit comes in one kind |
 
@@ -87,7 +87,7 @@ another brand need a change in the program first; open an issue. No two kinds of
 | `name`, `zone_file` | yes | the kind, and its definition file |
 | `parts` | one of the two ways | part numbers: bytes 1 to 5 of identifier F080 |
 | `supplier` and `software` | one of the two ways | bytes 6 and 7, and bytes 19 to 22 of F080; both must match |
-| `coding_key` | with settings | PSA only: the published number from which the unit's unlock answer follows. There is one attempt, so leave it out when the sources name several |
+| `coding_key` | with settings | PSA only: the published number from which the unit's unlock answer follows. There is one attempt, so leave it out when the sources name several; the kind then cannot have settings |
 
 ## Settings that can be changed
 
@@ -101,7 +101,7 @@ be changed in the simulator only. A module with a 29-bit address cannot have any
 | `length` | yes | bytes in the whole zone, at most 4 |
 | `byte`, `width` | no | where the setting starts, counted from 0, and how many bytes the mask covers; 0 and 1 when left out |
 | `mask` | yes | the bits of this setting, in hex |
-| `choices` | yes | at least two, each with a `name` and a `value` in hex, where the mask is and not shifted |
+| `choices` | yes | at least two, each with a `name` (a-z, 0-9 and _) and a `value` in hex, where the mask is and not shifted |
 
 Comfort, display, sound, lighting mood, locking, windows, mirrors, menus and phone mirroring are welcome. Airbags,
 belts, brakes, stability, steering, driver assistance, immobiliser, keys, mileage, emissions, vehicle identity,
@@ -217,7 +217,8 @@ sources = ["https://example.com/pebble-notes/body.md"]
    setting is on the never-changed list. It cannot check that the entries are true.
 3. Run `cargo run -- --profile <brand>-<family> profiles` and look for your car.
 
-The simulator does not know your car, so reading its modules there ends with `NO DATA`. Only a real car can confirm
+The simulator does not know your car, so reading its modules there ends with `NO DATA`, unless one of its own units has the
+same address. Only a real car can confirm
 an address; read [SAFETY.md](SAFETY.md) first.
 
 ## Definition files

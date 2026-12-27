@@ -1,13 +1,14 @@
 //! Putting a unit back as it is in a snapshot: every difference is shown, and each zone needs its own
 //! approval.
 
-use super::view::{Applied, Left, PlanView, Restored, SnapshotView, source};
-use super::workshop::{Approve, Bench, Workshop, keep_plan, outcome_word, text};
-use super::{Approval, Context, Disk, Failure, Outcome, Restore, Rules, apply_each, restore_plans};
+use super::view::{Applied, Left, NewCodes, PlanView, Restored, SnapshotView, source};
+use super::workshop::{Approve, Bench, Tried, Workshop, keep_plan, outcome_word, tell_codes, text};
+use super::{Approval, Context, Disk, FaultList, Restore, Rules, apply_each, restore_plans};
+use crate::car::Memory;
 use crate::common::now;
 use crate::store::{Listed, Plan};
 
-type Results = Vec<Result<Outcome, Failure>>;
+type Results = Vec<Tried>;
 
 impl Workshop {
     /// Every snapshot, the originals first.
@@ -34,7 +35,8 @@ impl Workshop {
         let from = from.ok_or_else(|| {
             format!("there is no good snapshot named {snapshot}; restore without a name lists them")
         })?;
-        let (worked, notes) = self.at_unit((&from.profile, &from.module), |bench| {
+        let unit = (from.profile.as_str(), from.module.as_str());
+        let sitting = self.at_unit(unit, &Memory::default(), |bench| {
             let context = bench.context()?;
             let found = restore_plans(
                 &mut bench.unit,
@@ -44,15 +46,23 @@ impl Workshop {
                 Some(snapshot),
             );
             let found = found.map_err(text)?;
-            let mut restored = differences(&from, &found, bench.disk)?;
+            let restored = differences(&from, &found, bench.disk)?;
             show(&restored);
             let results = bench.put_back(&context, &found.plans, &restored.plans, approve)?;
-            restored.add(&found.plans, &results);
-            Ok((restored, found.plans, results))
+            Ok((restored, found, results))
         })?;
-        let (mut restored, plans, results) = worked;
-        restored.notes = notes;
-        for (plan, result) in plans.iter().zip(&results) {
+        let (mut restored, found, mut results) = sitting.result;
+        restored.notes = sitting.notes;
+        // What was heard until the end belongs to the last step. Then the list from before the first one has no
+        // other place than here.
+        let codes = sitting.codes.as_ref();
+        let unsaid = match results.last_mut() {
+            Some(last) => [tell_codes(last, codes), found.faults.note()],
+            None => [codes.and_then(FaultList::note), None],
+        };
+        restored.notes.extend(unsaid.into_iter().flatten());
+        restored.add(&found.plans, &results);
+        for (plan, result) in found.plans.iter().zip(&results) {
             restored
                 .notes
                 .extend(self.log("restore", plan, outcome_word(result)));
@@ -131,14 +141,23 @@ impl Restored {
             }
         }
         if self.stopped.is_none() && self.applied.len() < plans.len() {
-            let last = self
-                .applied
-                .last()
-                .and_then(|done| done.new_fault_codes.as_ref());
-            self.stopped = Some(match last.is_some_and(|codes| !codes.is_empty()) {
-                true => "the last change brought a new fault code, so the rest was left".into(),
-                false => "the rest was left as it is".into(),
-            });
+            let new = |codes: &NewCodes| {
+                codes
+                    .new_fault_codes
+                    .as_ref()
+                    .is_some_and(|c| !c.is_empty())
+            };
+            let words = match self.applied.last().map(|done| &done.codes) {
+                Some(codes) if new(codes) => {
+                    "the last change brought a new fault code, so the rest was left"
+                }
+                Some(codes) if !codes.are_known() => {
+                    "it is not known whether the last change brought new fault codes, so the rest was left. Read \
+                     the codes, then run restore again for the rest"
+                }
+                _ => "the rest was left as it is",
+            };
+            self.stopped = Some(words.into());
         }
     }
 }

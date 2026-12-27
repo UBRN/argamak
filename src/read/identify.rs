@@ -1,9 +1,9 @@
 //! What one module says it is.
 
-use super::choice::identify_variant;
+use super::choice::{identify_variant, unread_kind};
 use super::zones::{HIDDEN, holds_identity};
-use crate::car::{Config, Raw, Session};
-use crate::common::{Source, ZoneId, hex};
+use crate::car::{Config, Memory, Raw, Session, Stray, taken_back};
+use crate::common::{Source, ZoneId, hex, parse_zone_id};
 use crate::knowledge::{Module, VARIANT_IDENTIFIER};
 use crate::link::Transport;
 use serde::Serialize;
@@ -23,6 +23,8 @@ pub struct Identified {
     pub source: Source,
     pub profile: String,
     pub module: String,
+    /// "extended" if the module had to be asked for it.
+    pub session: &'static str,
     pub identifiers: Vec<Identifier>,
     /// The kind of module, for modules that come in several and only when the
     /// module shows it.
@@ -55,7 +57,30 @@ pub fn identify(
     show_identity: bool,
 ) -> Result<Identified, String> {
     let module = plan_identify(config, module_name)?;
-    read_identifiers(config, transport, module, &module.identify, show_identity)
+    let (dids, memory) = (&module.identify, Memory::default());
+    read_identifiers(config, transport, module, dids, show_identity, &memory)
+}
+
+impl Identified {
+    /// Takes back what the module answered once more when the question was over, also in a later part of the
+    /// command.
+    pub(super) fn take_back(&mut self, strays: &[Stray], module: &Module) {
+        for one in &mut self.identifiers {
+            let Some(did) = parse_zone_id(&one.id) else {
+                continue; // it was made from a number
+            };
+            let Some(unread) = taken_back(strays, module, did) else {
+                continue;
+            };
+            if did == VARIANT_IDENTIFIER && !module.variants.is_empty() {
+                self.variant = None;
+                self.variant_reason = Some(unread_kind(&unread.reason));
+            }
+            (one.ok, one.masked, one.raw) = (false, false, None);
+            one.reason = Some(unread.reason);
+            self.complete = false;
+        }
+    }
 }
 
 pub(super) fn read_identifiers(
@@ -64,8 +89,9 @@ pub(super) fn read_identifiers(
     module: &Module,
     dids: &[ZoneId],
     show_identity: bool,
+    memory: &Memory,
 ) -> Result<Identified, String> {
-    let mut session = Session::open(config, transport, module)?;
+    let mut session = Session::open_in(config, transport, module, memory)?;
     let reads: Vec<Raw> = dids.iter().map(|&did| session.read(did)).collect();
     let closed = session.close()?;
 
@@ -98,15 +124,18 @@ pub(super) fn read_identifiers(
             }
         })
         .collect();
-    Ok(Identified {
+    let mut found = Identified {
         source: closed.source,
         profile: config.profile.id.clone(),
         module: module.name.clone(),
+        session: closed.session(),
         complete: closed.cleanup.is_none() && identifiers.iter().all(|i| i.ok),
         identifiers,
         variant,
         variant_reason,
         cleanup: closed.cleanup,
         notes: closed.notes,
-    })
+    };
+    found.take_back(&closed.strays, module);
+    Ok(found)
 }

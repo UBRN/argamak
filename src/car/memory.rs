@@ -1,0 +1,48 @@
+//! What one command has heard. A command may need several connections, and a unit, a code or a value that
+//! came on one of them counts for the whole command.
+
+use super::stray::Stray;
+use crate::knowledge::CanId;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+#[derive(Clone, Default)]
+pub struct Heard {
+    /// Every control unit that has sent anything, except to a request for it alone: such a module need not
+    /// answer the whole car.
+    pub units: BTreeSet<CanId>,
+    /// What was said and not taken as an answer.
+    pub strays: Vec<Stray>,
+    /// What a person has to know about the adapter.
+    pub notes: Vec<String>,
+}
+
+/// Every connection that was started with it writes down here what it hears, at once.
+#[derive(Clone, Default)]
+pub struct Memory(Arc<Mutex<Heard>>);
+
+impl Memory {
+    /// What came until now. A connection that is still open may have more to say.
+    pub fn heard(&self) -> Heard {
+        self.lock().clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Heard> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn add_unit(&self, unit: CanId) {
+        self.lock().units.insert(unit);
+    }
+
+    pub(super) fn add_stray(&self, stray: Stray) {
+        self.lock().strays.push(stray);
+    }
+
+    pub(super) fn add_note(&self, note: String) {
+        let mut heard = self.lock();
+        if !heard.notes.contains(&note) {
+            heard.notes.push(note);
+        }
+    }
+}

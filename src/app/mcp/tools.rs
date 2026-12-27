@@ -1,5 +1,6 @@
 //! The tools as a client sees them: names, descriptions and argument schemas.
 
+use crate::app::safety_units;
 use crate::car::Config;
 use crate::read;
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
@@ -18,22 +19,30 @@ pub fn tools(config: &Config) -> Vec<Tool> {
         "samples": {"type": "integer", "minimum": 1, "maximum": read::MAX_SAMPLES,
             "description": "Readings per value, 1 when left out."}
     }});
+    let special = json!({"type": "boolean", "default": false,
+        "description": "Allows the extended diagnostic session of this unit for this one call; some units \
+                        give a part of their data only there. Set it only when a reason in a result asks \
+                        for it, and ask the person first, for this unit, each time. An error for a safety \
+                        unit. The result says which session was used."});
     let zones = json!({"type": "object", "additionalProperties": false, "required": ["module"],
     "properties": {
         "module": {"type": "string", "description": "Module name from `chosen` in list_profiles, such as bsi."},
         "zone": {"type": "string", "pattern": "^[0-9A-Fa-f]{4}$",
             "description": "One zone id. Without it every zone is read, which is slow and long."},
         "from": {"type": "string", "pattern": "^[0-9A-Fa-f]{4}$",
-            "description": "Go on from this zone id: the next_zone of the result before."}
+            "description": "Go on from this zone id: the next_zone of the result before."},
+        "special_session": special
     }});
     let faults = json!({"type": "object", "additionalProperties": false, "properties": {
         "module": {"type": "string",
             "description": "One module of the profile, such as abs. Without it: the standard codes \
-                            of the emission related modules."}
+                            of the emission related modules."},
+        "special_session": special
     }});
     let identify = json!({"type": "object", "additionalProperties": false, "required": ["module"],
     "properties": {
-        "module": {"type": "string", "description": "Module name from `chosen` in list_profiles, such as ivi."}
+        "module": {"type": "string", "description": "Module name from `chosen` in list_profiles, such as ivi."},
+        "special_session": special
     }});
     let tool = |name: &'static str, what: &str, schema: &Value| {
         let text = format!("{what} Read only. Target: {target}.");
@@ -57,7 +66,7 @@ pub fn tools(config: &Config) -> Vec<Tool> {
         "create_plan",
         format!(
             "Plans one change of one setting of the simulated car and returns the plan. The car is \
-             read, not changed. There is no tool that applies a plan: a person does that in a \
+             read, not changed, and its unit may be asked in its extended session for that. There is no tool that applies a plan: a person does that in a \
              terminal with `argamak apply` and types a phrase. Target: {target}."
         ),
         object(plan),
@@ -82,8 +91,11 @@ pub fn tools(config: &Config) -> Vec<Tool> {
         ),
         tool(
             "read_faults",
-            "Stored, pending and permanent fault codes. A list that could not be read is null, \
-             not empty. With a module name, the codes of that one module only.",
+            &format!(
+                "Stored, pending and permanent fault codes. A list that could not be read is null, \
+                 not empty. With a module name, the codes of that one module only.{}",
+                safety_units::for_clients(config)
+            ),
             &faults,
         ),
         tool(

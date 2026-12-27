@@ -1,6 +1,7 @@
 //! Fault codes: the standard lists of services 03, 07 and 0A, and the list of one module.
 
 use super::error::ElmError;
+use super::guard::FAULT_MASK;
 use crate::common::fault_code;
 use serde::Serialize;
 
@@ -28,7 +29,7 @@ pub fn decode_codes(message: &[u8]) -> Result<Vec<String>, ElmError> {
 }
 
 /// A fault code of one module, with the status bits that were asked for.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModuleCode {
     /// The code and its failure type as the module sends them.
     #[serde(skip)]
@@ -41,10 +42,19 @@ pub struct ModuleCode {
     pub active: bool,
     /// The code is confirmed: it is kept in the module's memory.
     pub stored: bool,
+    /// The status fits neither what was asked for nor what the module says it can report, so nobody
+    /// knows whether the code is active or stored.
+    #[serde(skip)]
+    pub doubtful: bool,
 }
 
 /// One positive reply to service 19 02: the status bits the module reports at
 /// all, and records of three code bytes and a status byte.
+///
+/// A module gives the records that have one of the bits asked for, with their whole status, and
+/// leaves bits at zero that it does not support (ISO 14229-1). Some give every record they have,
+/// whatever is asked. So a record without a bit that was asked for is honest as long as the module
+/// supports the bits it has.
 pub fn decode_module_codes(message: &[u8]) -> Result<(u8, Vec<ModuleCode>), ElmError> {
     let [_, _, reported, records @ ..] = message else {
         return Err(ElmError::Truncated);
@@ -63,6 +73,7 @@ pub fn decode_module_codes(message: &[u8]) -> Result<(u8, Vec<ModuleCode>), ElmE
                 status: format!("{status:02X}"),
                 active: status & 0x01 != 0,
                 stored: status & 0x08 != 0,
+                doubtful: status & FAULT_MASK == 0 && status & !*reported != 0,
             }),
         })
         .collect::<Result<_, _>>()?;

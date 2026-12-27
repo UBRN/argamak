@@ -244,7 +244,7 @@ fn a_zone_that_appears_after_the_write_is_reported() {
         fn read(&mut self, zone: ZoneId) -> Result<ZoneRead, LinkLost> {
             self.0.read(zone)
         }
-        fn faults(&mut self) -> Result<FaultRead, LinkLost> {
+        fn faults(&mut self) -> FaultList {
             self.0.faults()
         }
         fn conditions(&mut self) -> Result<Conditions, LinkLost> {
@@ -361,7 +361,7 @@ fn a_neighbour_changed_by_a_write_that_missed_its_target_comes_with_a_way_back()
         fn read(&mut self, zone: ZoneId) -> Result<ZoneRead, LinkLost> {
             self.0.read(zone)
         }
-        fn faults(&mut self) -> Result<FaultRead, LinkLost> {
+        fn faults(&mut self) -> FaultList {
             self.0.faults()
         }
         fn conditions(&mut self) -> Result<Conditions, LinkLost> {

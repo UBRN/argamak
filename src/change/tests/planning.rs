@@ -88,7 +88,7 @@ fn a_listed_zone_may_change_its_refusal_code_between_readings_but_not_come_and_g
             }
             read
         }
-        fn faults(&mut self) -> Result<FaultRead, LinkLost> {
+        fn faults(&mut self) -> FaultList {
             self.0.faults()
         }
         fn conditions(&mut self) -> Result<Conditions, LinkLost> {

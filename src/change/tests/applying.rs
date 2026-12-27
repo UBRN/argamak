@@ -519,9 +519,11 @@ fn a_new_fault_code_is_shown_with_the_way_back() {
 
 #[test]
 fn fault_codes_that_cannot_be_compared_are_never_reported_as_none() {
-    let none = || FaultRead::NotAvailable;
     let (mut unit, mut vault, plan, typed) = planned();
-    unit.faults = none();
+    unit.faults = FaultList {
+        doubt: Some("refused".into()),
+        ..FaultList::default()
+    };
     let outcome = try_apply(&mut unit, &mut vault, &plan, &typed).unwrap();
     assert_eq!(outcome.new_faults, None);
     let text = outcome.to_string();

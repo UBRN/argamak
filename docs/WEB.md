@@ -64,7 +64,7 @@ live values that move smoothly the core will have to keep one conversation open 
 | `renew()` | a new connection to the same adapter, after one that was left uncertain |
 
 The core decides whether a device is an adapter, by its name before it is connected and by its services before anything
-is written. A link never waits for ever: a write has three seconds, a connection 45, because a person may have to accept a
+is written. A link never waits for ever: each piece of a write has three seconds, a connection 45, because a person may have to accept a
 pairing. A connection that was left uncertain is made again before the next question.
 
 ## The app on an iPhone (design, not written)

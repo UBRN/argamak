@@ -196,6 +196,7 @@ mod tests {
             profile: knowledge::load("generic-obd").unwrap(),
             zones_dir: None,
             definitions: None,
+            special_session: Default::default(),
         };
         Server {
             start: Arc::new(Start {
@@ -268,12 +269,12 @@ mod tests {
         let car = Simulator::new();
         let log = car.log();
         let seen = Arc::clone(&log);
-        // cancelled once the second data request has gone out
-        let cancelled = move || seen.lock().unwrap().iter().any(|c| c == "0100");
+        // cancelled once the first list has been asked for
+        let cancelled = move || seen.lock().unwrap().iter().any(|c| c == "03");
         let car = Box::new(Stoppable::new(Box::new(car), cancelled));
         assert!(read::faults(&server().start.config, car).is_ok_and(|f| !f.stored.ok));
         let log = log.lock().unwrap();
-        assert_eq!(log.last().map(String::as_str), Some("0100"));
+        assert_eq!(log.last().map(String::as_str), Some("03"));
     }
 
     #[test]

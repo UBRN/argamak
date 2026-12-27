@@ -293,12 +293,13 @@ fn a_change_without_its_snapshot_is_closed_on_a_persons_word() {
         std::fs::remove_file(copy).unwrap();
     }
     let phrases = ["recover zone 2327", "close zone 2327 as unknown"];
-    let (code, out, seen) = home.typed(&["recover"], &phrases);
-    assert_eq!(code, Some(0), "{seen}");
-    assert!(
-        seen.contains("holds the old value") && out.contains("without proof"),
-        "{seen}{out}"
-    );
+    let (code, out, seen) = home.typed(&["--json", "recover"], &phrases);
+    // Without the snapshot nobody can compare the codes, so a part is missing.
+    assert_eq!(code, Some(3), "{seen}");
+    let closed: Value = serde_json::from_str(&out).expect("stdout holds only the result");
+    assert_eq!(closed["state"], "closed without proof");
+    assert!(closed["new_fault_codes"].is_null() && closed["fault_codes_unknown"].is_string());
+    assert!(seen.contains("holds the old value"), "{seen}");
     home.plan("on");
 }
 

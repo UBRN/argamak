@@ -44,7 +44,7 @@ pub struct Reply {
     pub reason: Option<String>,
 }
 
-type Meant = Result<Option<Meaning>, String>;
+pub type Meant = Result<Option<Meaning>, String>;
 
 pub fn reply(answer: &Answer, meant: impl FnOnce(&[u8]) -> Meant) -> Reply {
     let (raw, meaning, reason) = match &answer.data {

@@ -4,6 +4,7 @@ use super::command::{AtCommand, Command};
 use super::elm::{Elm, TIMEOUTS, connection};
 use super::error::{ElmError, failure_line};
 use super::frames::lines;
+use super::memory::Memory;
 use crate::common::Instant;
 use crate::link::Transport;
 
@@ -43,7 +44,14 @@ impl<T: Transport + ?Sized> Elm<T> {
     /// Resets the adapter, sets the reply format the parser expects and selects
     /// the one protocol. Returns the adapter's own name.
     pub fn start(transport: Box<T>) -> Result<(Elm<T>, String), ElmError> {
-        Elm::new(transport, TIMEOUTS).set_up()
+        Elm::start_in(transport, &Memory::default())
+    }
+
+    /// The same, and `memory` gets what is heard, also when this fails.
+    pub fn start_in(transport: Box<T>, memory: &Memory) -> Result<(Elm<T>, String), ElmError> {
+        let mut elm = Elm::new(transport, TIMEOUTS);
+        elm.memory = memory.clone();
+        elm.set_up()
     }
 
     fn set_up(mut self) -> Result<(Elm<T>, String), ElmError> {
@@ -66,7 +74,9 @@ impl<T: Transport + ?Sized> Elm<T> {
     fn reset(&mut self) -> Result<String, ElmError> {
         let text = self.exchange(&Command::Adapter(AtCommand::Reset), self.timeouts.reset)?;
         // An adapter that nobody knows must not be used for another conversation either.
-        identified(&text).inspect_err(|e| self.abandon(e))
+        let name = identified(&text).inspect_err(|e| self.abandon(e))?;
+        self.named = true;
+        Ok(name)
     }
 
     /// The first reset can be lost, or be answered by what the adapter was still
@@ -77,6 +87,7 @@ impl<T: Transport + ?Sized> Elm<T> {
                 ElmError::Garbled
                 | ElmError::NotElm327
                 | ElmError::UnknownVersion
+                | ElmError::Empty
                 | ElmError::Timeout,
             ) => {
                 self.settle()?;
@@ -85,24 +96,24 @@ impl<T: Transport + ?Sized> Elm<T> {
             first => first,
         };
         outcome.map_err(|e| match e {
-            ElmError::Garbled | ElmError::Timeout => ElmError::NoAdapter,
+            ElmError::Garbled | ElmError::Empty | ElmError::Timeout => ElmError::NoAdapter,
             other => other,
         })
     }
 
-    /// Drops what still arrives, so that a late answer is not taken for the
+    /// Takes in what still arrives, so that a late answer is not taken for the
     /// answer to the next reset.
     fn settle(&mut self) -> Result<(), ElmError> {
         let started = Instant::now();
         while started.elapsed() < self.timeouts.reset {
             let late = self.transport.receive(self.timeouts.quiet);
-            if late.map_err(connection)?.is_none() {
-                break;
+            match late.map_err(connection)? {
+                Some(late) => self.leftover.extend(late),
+                None => break,
             }
         }
         // Only resets were sent so far, and a reset restores a known state.
         self.lost = None;
-        self.leftover.clear();
         Ok(())
     }
 }
@@ -159,6 +170,7 @@ mod tests {
         let mut timeouts = TIMEOUTS;
         timeouts.reset = Duration::from_millis(200);
         timeouts.quiet = Duration::from_millis(100);
+        timeouts.behind = Duration::from_millis(100);
         let elm = Elm::new(Box::new(adapter), timeouts);
         elm.set_up().map(|(_, name)| name)
     }

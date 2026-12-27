@@ -9,7 +9,7 @@ use argamak::knowledge;
 use argamak::knowledge::definitions::zone_file;
 use argamak::link::sim::Simulator;
 use argamak::read;
-use common::{car, config, fixtures, logged, psa, scratch};
+use common::{car, config, fixtures, logged, psa, scratch, with_session};
 
 fn volvo() -> Config {
     config("volvo-spa", None)
@@ -82,7 +82,7 @@ fn identify_reports_the_variant_and_the_raw_bytes() {
 fn an_unknown_unit_is_not_decoded() {
     let reply = f080("00 0D", "00 00 04 34");
     let (car, log) = logged(&[("22F080", &reply)]);
-    let error = zones(&psa(), car, None).err().unwrap();
+    let error = zones(&with_session(psa(), "ivi"), car, None).err().unwrap();
     assert!(error.contains("--definitions"), "{error}");
     assert!(
         error.contains("RCC, NAC, IVI") && error.contains("00 00 04 34"),
@@ -266,7 +266,7 @@ fn a_module_that_wants_the_extended_session_gets_it_and_leaves_it() {
     let mut car = Box::new(Simulator::new());
     car.answer_first("190209", "652 03 7F 19 7F 00 00 00 00");
     let log = car.log();
-    let faults = read::module_faults(&psa(), car, "bsi").unwrap();
+    let faults = read::module_faults(&with_session(psa(), "bsi"), car, "bsi").unwrap();
     assert!(faults.ok);
     let log = log.lock().unwrap();
     let tail: Vec<&str> = log
@@ -274,7 +274,7 @@ fn a_module_that_wants_the_extended_session_gets_it_and_leaves_it() {
         .skip_while(|c| *c != "190209")
         .map(String::as_str)
         .collect();
-    assert_eq!(tail, ["190209", "1003", "190209", "1001"]);
+    assert_eq!(tail, ["190209", "1003", "190209", "190209", "1001"]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Plans and changes as text for a terminal.
 
 use super::text::notes;
-use crate::change::{Applied, OpenChange, PlanView, Restored, SnapshotView};
+use crate::change::{Applied, NewCodes, OpenChange, PlanView, Restored, SnapshotView};
 use crate::common::{Source, clean};
 use serde::Serialize;
 
@@ -22,6 +22,8 @@ pub struct Settled {
     pub state: &'static str,
     pub zone: Option<String>,
     pub text: String,
+    #[serde(flatten)]
+    pub codes: NewCodes,
     pub notes: Vec<String>,
 }
 
@@ -35,6 +37,12 @@ fn change(out: &mut String, plan: &PlanView) {
         clean(&plan.new_choice),
         plan.old_bytes,
         plan.new_bytes
+    );
+    say!(
+        out,
+        "the {} session of {} is opened for this; it changes nothing by itself and ends by itself",
+        plan.session,
+        clean(&plan.module)
     );
 }
 
@@ -81,7 +89,7 @@ pub fn applied(done: &Applied) -> (String, bool) {
     );
     result(&mut out, done);
     notes(&mut out, &done.notes);
-    (out, true)
+    (out, done.codes.are_known())
 }
 
 /// The differences, before a person decides on each.
@@ -124,7 +132,8 @@ pub fn restored(found: &Restored) -> (String, bool) {
         say!(out, "STOPPED: {reason}");
     }
     notes(&mut out, &found.notes);
-    (out, found.stopped.is_none())
+    let known = found.applied.iter().all(|done| done.codes.are_known());
+    (out, found.stopped.is_none() && known)
 }
 
 pub fn snapshots(list: &Snapshots) -> (String, bool) {
@@ -167,5 +176,54 @@ pub fn open_change(open: &OpenChange) -> String {
 pub fn settled(done: &Settled) -> (String, bool) {
     let mut out = format!("source: {}\n{}\n", done.source.word(), done.text);
     notes(&mut out, &done.notes);
-    (out, true)
+    (out, done.codes.are_known())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The flag becomes the exit status, which a program may be the only thing to look at.
+    #[test]
+    fn a_change_whose_codes_are_not_known_is_not_complete() {
+        for reason in [None, Some("refused".to_owned())] {
+            let known = reason.is_none();
+            let codes = NewCodes {
+                fault_codes_unknown: reason,
+                ..NewCodes::default()
+            };
+            let done = Applied {
+                source: Source::Simulator,
+                plan: "p".into(),
+                module: "bsi".into(),
+                zone: "2327".into(),
+                state: "verified",
+                text: String::new(),
+                codes: codes.clone(),
+                snapshot: "s".into(),
+                notes: Vec::new(),
+            };
+            assert_eq!(applied(&done).1, known);
+            let found = Restored {
+                source: Source::Simulator,
+                snapshot: "s".into(),
+                module: "bsi".into(),
+                plans: Vec::new(),
+                not_planned: Vec::new(),
+                applied: vec![done],
+                stopped: None,
+                notes: Vec::new(),
+            };
+            assert_eq!(restored(&found).1, known);
+            let end = Settled {
+                source: Source::Simulator,
+                state: "verified",
+                zone: None,
+                text: String::new(),
+                codes,
+                notes: Vec::new(),
+            };
+            assert_eq!(settled(&end).1, known);
+        }
+    }
 }

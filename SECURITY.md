@@ -7,6 +7,8 @@ Argamak talks to cars, so some ordinary bugs are security problems here.
 Use **Report a vulnerability** under the repository's **Security** tab. Please do not open a public issue for:
 
 - any way to make Argamak send a request that is not on its allowlist, or a raw command to the adapter;
+- any way to open the special diagnostic session of a control unit that nobody named for it, or of brakes, airbag, steering
+  or driver assistance at all;
 - any way to change a car, or to reach a real port without naming it at start;
 - any way to apply a plan without a person who types the phrase, or to change a zone that is on the list of what is
   never changed, even on the simulator;

@@ -194,6 +194,119 @@ fn one_module_is_read_and_the_client_cannot_choose_its_definitions() {
     );
 }
 
+// ---- the extended session of one unit ----------------------------------------------------------
+
+#[test]
+fn the_extended_session_needs_a_yes_in_each_call() {
+    let mut mcp = Session::start(&[]);
+    mcp.hello();
+    let mut zone = |more: Value| {
+        let mut arguments = json!({"module": "bsi", "zone": "B001"});
+        let more = more.as_object().unwrap().clone();
+        arguments.as_object_mut().unwrap().extend(more);
+        mcp.call("read_zones", arguments)["structuredContent"].clone()
+    };
+    // A yes is for one call: the one after it is asked in the default session again.
+    for (more, session) in [
+        (json!({}), "default"),
+        (json!({"special_session": false}), "default"),
+        (json!({"special_session": true}), "extended"),
+        (json!({}), "default"),
+    ] {
+        let found = zone(more.clone());
+        assert_eq!(found["session"], session, "{more}: {found}");
+        assert_eq!(found["zones"][0]["ok"], session == "extended", "{found}");
+        let reason = found["zones"][0]["reason"].to_string();
+        let offered = reason.contains("special_session");
+        assert_eq!(offered, session == "default", "{reason}");
+    }
+    // The other two tools take it too, and say what was used.
+    for (name, module) in [("identify", "bsi"), ("read_faults", "bsi")] {
+        let arguments = json!({"module": module, "special_session": true});
+        let result = mcp.call(name, arguments);
+        assert_eq!(result["isError"], false, "{result}");
+        // The unit did not refuse anything, so there was no need for it.
+        assert_eq!(
+            result["structuredContent"]["session"], "default",
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn a_client_cannot_ask_for_the_extended_session_of_a_safety_unit() {
+    let mut mcp = Session::start(&["--port", "/dev/argamak-no-such-port"]);
+    mcp.hello();
+    for (name, arguments, why) in [
+        ("read_faults", json!({"module": "abs"}), "safety"),
+        ("read_faults", json!({"module": "Airbag"}), "safety"),
+        ("read_faults", json!({}), "name the module"),
+        (
+            "read_faults",
+            json!({"module": "gearbox"}),
+            "unknown module",
+        ),
+        ("read_zones", json!({"module": "steering"}), "safety"),
+        ("identify", json!({"module": "abs"}), "safety"),
+    ] {
+        let mut arguments = arguments;
+        arguments["special_session"] = json!(true);
+        let result = mcp.call(name, arguments.clone());
+        assert_eq!(result["isError"], true, "{result}");
+        let error = result["structuredContent"]["error"].as_str().unwrap();
+        assert!(error.contains(why), "{name} {arguments}: {error}");
+        assert!(
+            !error.contains("cannot open"),
+            "{name} {arguments}: {error}"
+        );
+    }
+    // Only a yes or a no, and only where a unit is read.
+    for (name, arguments) in [
+        (
+            "identify",
+            json!({"module": "bsi", "special_session": null}),
+        ),
+        (
+            "identify",
+            json!({"module": "bsi", "special_session": "yes"}),
+        ),
+        ("identify", json!({"module": "bsi", "special_session": 1})),
+        ("status", json!({"special_session": true})),
+        ("read_live", json!({"special_session": true})),
+        ("list_profiles", json!({"special_session": true})),
+    ] {
+        let response = mcp.ask("tools/call", json!({"name": name, "arguments": arguments}));
+        assert_eq!(response["error"]["code"], -32602, "{response}");
+    }
+}
+
+#[test]
+fn a_client_is_told_to_ask_the_person_first() {
+    let mut mcp = Session::start(&[]);
+    mcp.hello();
+    let list = mcp.ask("tools/list", json!({}));
+    for tool in list["result"]["tools"].as_array().unwrap() {
+        let reads_a_unit = ["read_faults", "read_zones", "identify"];
+        let name = tool["name"].as_str().unwrap();
+        let argument = &tool["inputSchema"]["properties"]["special_session"];
+        assert_eq!(argument.is_object(), reads_a_unit.contains(&name), "{name}");
+        if argument.is_object() {
+            assert_eq!(argument["type"], "boolean");
+            assert_eq!(argument["default"], false);
+            let text = argument["description"].as_str().unwrap();
+            for part in ["ask the person first", "this unit", "each time", "safety"] {
+                assert!(text.contains(part), "{name}: {part} is missing in {text}");
+            }
+        }
+        // A plan is made in that session where the simulated unit wants it, and that is said.
+        let said = tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("extended session");
+        assert_eq!(said, name == "create_plan", "{name}");
+    }
+}
+
 #[test]
 fn arguments_are_checked_before_the_port_is_opened() {
     let mut mcp = Session::start(&["--port", "/dev/argamak-no-such-port"]);

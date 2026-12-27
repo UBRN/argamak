@@ -3,40 +3,71 @@
 //! each sender apart.
 
 use super::error::{ElmError, failure_line};
+use super::remains::{PENDING, refusals};
+use super::reply::{FILLER, is_filler};
 use crate::knowledge::CanId;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How lines look on one connection.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Shape {
     /// 29-bit identifiers were selected.
     pub extended: bool,
-    /// Standard units that are known not to fill their frames to eight bytes.
-    pub unfilled: BTreeSet<CanId>,
-    /// Units that have sent a frame filled up to eight bytes.
-    pub filled: BTreeSet<CanId>,
+    /// What each unit was seen to fill each kind of frame with, up to eight bytes.
+    filled: BTreeSet<(CanId, End, u8)>,
+}
+
+/// The frames in which a message can end. Many units treat them differently: they cut a message of one
+/// frame to its length and fill the last frame of a long one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum End {
+    /// The whole message is in one frame.
+    Single,
+    /// The last frame of a long message.
+    Last,
+}
+
+/// Why a frame alone does not prove that its message is whole.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Doubt {
+    /// It ends exactly where the message ends, and as filler ends. A frame that was filled, and lost as many
+    /// bytes as it had filler, ends in the last digit of that, or it lost the filler only.
+    Short,
+    /// The same, and this unit was seen to fill such frames with that.
+    Lost,
+    /// It is filled with something that no unit fills with, or with more than one kind of byte. Two lines that
+    /// ran together, with the middle of both lost, look like that.
+    Uneven,
 }
 
 impl Shape {
-    /// Whether a frame of this unit may be shorter than eight bytes and still be whole. Standard OBD
-    /// frames are filled (ISO 15765-4). Other units may cut a frame to what it uses, but one that has
-    /// filled a frame once does not: a shorter one has lost bytes, and could be read as another value.
-    fn may_cut(&self, id: CanId) -> bool {
-        self.unfilled.contains(&id) || !(id.is_obd_answer() || self.filled.contains(&id))
+    /// What to think of a frame without filler that ends in this byte.
+    fn unfilled(&self, id: CanId, end: End, last: u8) -> Option<Doubt> {
+        let alike = |filler: u8| filler & 0x0F == last & 0x0F;
+        let seen =
+            |(unit, kind, filler): &(CanId, End, u8)| (*unit, *kind) == (id, end) && alike(*filler);
+        match self.filled.iter().any(seen) {
+            true => Some(Doubt::Lost),
+            false => FILLER.into_iter().any(alike).then_some(Doubt::Short),
+        }
     }
 
-    /// The lines in which a standard unit sent one short message in a frame that is exactly as long
-    /// as the message, when it is not known whether that unit fills its frames.
-    pub(super) fn doubtful(&self, text: &str) -> BTreeMap<CanId, String> {
-        let short = |line| {
-            let (id, bytes) = frame(line, false).ok()?;
-            let (&length, message) = bytes.split_first()?;
-            let exact = bytes.len() < 8 && message.len() == usize::from(length);
-            let known = self.unfilled.contains(&id) || self.filled.contains(&id);
-            (id.is_obd_answer() && exact && !known).then(|| (id, line.to_owned()))
-        };
-        lines(text).map(unprefixed).filter_map(short).collect()
+    /// Whether a frame of this unit that ends so has lost what it was filled with, and perhaps more.
+    pub fn lost(&self, id: Option<CanId>, end: End, last: u8) -> bool {
+        id.is_some_and(|id| self.unfilled(id, end, last) == Some(Doubt::Lost))
     }
+}
+
+/// What the frames before a prompt say.
+pub(super) struct Parsed {
+    pub replies: Replies,
+    /// Why they are not the whole reply: what the adapter said, or that a line is not a frame.
+    pub failure: Option<ElmError>,
+    /// Units with a frame that does not prove its message.
+    pub doubts: BTreeMap<CanId, Doubt>,
+    /// Units that are still at work, `None` for one whose name was lost. Noted from the lines themselves, so
+    /// that nothing wrong with the rest of the reply can make one be forgotten.
+    pub waiting: BTreeSet<Option<CanId>>,
 }
 
 pub(super) fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -72,38 +103,45 @@ pub(super) fn sender(line: &str, extended: bool) -> Option<CanId> {
     split_id(unprefixed(line), extended).0
 }
 
-/// Who says "response pending" in a line, if anyone does.
-pub(super) fn pending_from(line: &str, extended: bool) -> Option<CanId> {
-    let (id, rest) = split_id(unprefixed(line), extended);
-    let start: Vec<&str> = rest.take(4).collect();
-    id.filter(|_| matches!(start[..], ["03", "7F", _, "78"]))
+/// Whether a line, however damaged, is one that a car sent and not a word of the adapter.
+pub(super) fn of_car(line: &str) -> bool {
+    let line = unprefixed(line);
+    let digits = |b: u8| b.is_ascii_hexdigit() || b == b' ';
+    !line.is_empty() && line.bytes().all(digits)
 }
 
 /// A line of an answer with headers off: the bytes of a reply to `service` with
 /// no identifier before them, or a numbered part of a long one ("0: 49 02 01").
 pub(super) fn headerless(line: &str, service: u8) -> bool {
-    let mut tokens = unprefixed(line).split_ascii_whitespace();
-    let first = tokens.next().unwrap_or_default();
-    let positive = format!("{:02X}", service.wrapping_add(0x40));
-    let byte = |token: &str| token.len() == 2 && token.bytes().all(|b| b.is_ascii_hexdigit());
-    first == "0:" || (first == positive || first == "7F") && tokens.all(byte)
+    let line = unprefixed(line);
+    // A lost space joins two bytes.
+    let is_bytes =
+        |word: &str| word.len().is_multiple_of(2) && word.bytes().all(|b| b.is_ascii_hexdigit());
+    let first = line.get(..2).and_then(byte);
+    let answers = first.is_some_and(|b| b == service.wrapping_add(0x40) || b == 0x7F);
+    line.starts_with("0:") || answers && line.split_ascii_whitespace().all(is_bytes)
+}
+
+/// Two hex digits.
+pub(super) fn byte(token: &str) -> Option<u8> {
+    let digits = token.len() == 2 && token.bytes().all(|b| b.is_ascii_hexdigit());
+    u8::from_str_radix(token, 16).ok().filter(|_| digits)
 }
 
 /// One line with headers on: "7E8 06 41 00 BE 3F A8 13 00".
 pub(super) fn frame(line: &str, extended: bool) -> Result<(CanId, Vec<u8>), ElmError> {
     let (id, tokens) = split_id(line, extended);
-    let bytes = tokens
-        .map(|token| match token.len() {
-            2 if token.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                u8::from_str_radix(token, 16).map_err(|_| ElmError::Garbled)
-            }
-            _ => Err(ElmError::Garbled),
-        })
-        .collect::<Result<Vec<u8>, _>>()?;
+    let bytes: Option<Vec<u8>> = tokens.map(byte).collect();
+    let bytes = bytes.ok_or(ElmError::Garbled)?;
     match id {
         Some(id) if (1..=8).contains(&bytes.len()) => Ok((id, bytes)),
         _ => Err(ElmError::Garbled),
     }
+}
+
+/// How long a message is, as its first frame says.
+pub(super) fn long_length(first: u8, second: u8) -> usize {
+    usize::from(first & 0x0F) << 8 | usize::from(second)
 }
 
 /// A long reply being put together.
@@ -121,14 +159,17 @@ struct Sender {
     damaged: Option<ElmError>,
 }
 
-/// Whether a frame of `length` bytes, of which `used` carry the message, lost nothing.
-fn whole(length: usize, used: usize, may_cut: bool) -> bool {
-    length == 8 || (may_cut && length == used)
+/// Whether a frame of `length` bytes, of which `used` carry the message, can be whole.
+fn whole(length: usize, used: usize) -> bool {
+    length == 8 || length == used
 }
 
+/// Where a message ended, when it left room in its frame, and what stands in that room.
+type Room = (End, Vec<u8>);
+
 impl Sender {
-    /// Takes one frame. Gives whether it was filled up behind the message.
-    fn add(&mut self, frame: &[u8], may_cut: bool) -> Result<bool, ElmError> {
+    /// Takes one frame.
+    fn add(&mut self, frame: &[u8]) -> Result<Option<Room>, ElmError> {
         let (&first, rest) = frame.split_first().ok_or(ElmError::Garbled)?;
         let low = usize::from(first & 0x0F);
         match first >> 4 {
@@ -137,17 +178,16 @@ impl Sender {
                 if !(1..=7).contains(&low) {
                     return Err(ElmError::Garbled);
                 }
-                let data = rest
-                    .get(..low)
-                    .filter(|_| whole(frame.len(), 1 + low, may_cut));
-                self.messages
-                    .push(data.ok_or(ElmError::Truncated)?.to_vec());
-                return Ok(1 + low < frame.len());
+                let parts = rest.split_at_checked(low);
+                let parts = parts.filter(|_| whole(frame.len(), 1 + low));
+                let (data, room) = parts.ok_or(ElmError::Truncated)?;
+                self.messages.push(data.to_vec());
+                return Ok((low < 7).then(|| (End::Single, room.to_vec())));
             }
             // The first frame of a long message holds its length and 6 bytes.
             1 if self.long.is_none() => {
                 let (&second, data) = rest.split_first().ok_or(ElmError::Truncated)?;
-                let length = low << 8 | usize::from(second);
+                let length = long_length(first, second);
                 if length < 8 {
                     return Err(ElmError::Garbled);
                 }
@@ -166,20 +206,20 @@ impl Sender {
                 let wanted = long.length.saturating_sub(long.data.len()).min(7);
                 let used = wanted.saturating_add(1);
                 let in_order = low == usize::from(long.next);
-                let data = rest
-                    .get(..wanted)
-                    .filter(|_| in_order && whole(frame.len(), used, may_cut));
-                long.data.extend(data.ok_or(ElmError::Truncated)?);
+                let parts = rest.split_at_checked(wanted);
+                let parts = parts.filter(|_| in_order && whole(frame.len(), used));
+                let (data, room) = parts.ok_or(ElmError::Truncated)?;
+                long.data.extend(data);
                 long.next = long.next.wrapping_add(1) % 16;
                 if long.data.len() == long.length {
                     self.messages.extend(self.long.take().map(|done| done.data));
                 }
-                return Ok(used < frame.len());
+                return Ok((wanted < 7).then(|| (End::Last, room.to_vec())));
             }
             0 | 1 => return Err(ElmError::Truncated),
             _ => return Err(ElmError::Garbled),
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn finish(self) -> Result<Vec<Vec<u8>>, ElmError> {
@@ -202,7 +242,7 @@ fn is_pending(message: &[u8]) -> bool {
 /// The messages of each control unit, by its CAN identifier.
 pub type Replies = BTreeMap<CanId, Result<Vec<Vec<u8>>, ElmError>>;
 
-/// Turns the text before the prompt into messages.
+/// Turns the text before the prompt into messages, when nothing is known about the units.
 ///
 /// A line that is not a frame spoils the whole reply. A broken sequence spoils
 /// the reply of its sender only, so that the others can still be read.
@@ -211,13 +251,21 @@ pub fn parse_reply(text: &str, extended: bool) -> Result<Replies, ElmError> {
         extended,
         ..Shape::default()
     };
-    parse(text, &mut shape)
+    let mut parsed = parse(text, &mut shape);
+    for id in parsed.doubts.into_keys() {
+        parsed.replies.insert(id, Err(ElmError::Truncated));
+    }
+    match parsed.failure {
+        Some(error) => Err(error),
+        None => Ok(parsed.replies),
+    }
 }
 
 /// The same for a connection that remembers how its units fill their frames.
-pub(super) fn parse(text: &str, shape: &mut Shape) -> Result<Replies, ElmError> {
+pub(super) fn parse(text: &str, shape: &mut Shape) -> Parsed {
     let extended = shape.extended;
     let mut senders: BTreeMap<CanId, Sender> = BTreeMap::new();
+    let mut doubts = BTreeMap::new();
     let mut failure = None;
     for line in lines(text) {
         // The search notice is progress only, and only ahead of the frames.
@@ -232,32 +280,61 @@ pub(super) fn parse(text: &str, shape: &mut Shape) -> Result<Replies, ElmError> 
             failure.get_or_insert(error);
             continue;
         }
-        let (id, bytes) = frame(line, extended)?;
-        let sender = senders.entry(id).or_default();
-        if sender.damaged.is_none() {
-            match sender.add(&bytes, shape.may_cut(id)) {
-                Ok(true) => drop(shape.filled.insert(id)),
-                Ok(false) => {}
-                Err(e) => sender.damaged = Some(e),
+        let (id, bytes) = match frame(line, extended) {
+            Ok(frame) => frame,
+            Err(error) => {
+                failure = Some(error);
+                continue;
             }
+        };
+        let sender = senders.entry(id).or_default();
+        if sender.damaged.is_some() {
+            continue;
+        }
+        let (end, room) = match sender.add(&bytes) {
+            Ok(Some(room)) => room,
+            Ok(None) => continue,
+            Err(e) => {
+                sender.damaged = Some(e);
+                continue;
+            }
+        };
+        let doubt = match room.first() {
+            None => bytes.last().and_then(|last| shape.unfilled(id, end, *last)),
+            Some(filler) if is_filler(&room) => {
+                shape.filled.insert((id, end, *filler));
+                None
+            }
+            // Two lines that ran together. What stands before "please wait" does not settle it.
+            Some(_) if !refusals(line, extended, PENDING).is_empty() => {
+                sender.damaged = Some(ElmError::Truncated);
+                continue;
+            }
+            Some(_) => Some(Doubt::Uneven),
+        };
+        if let Some(doubt) = doubt {
+            let worst = doubts.entry(id).or_insert(doubt);
+            *worst = doubt.max(*worst);
         }
     }
     let replies: Replies = senders
         .into_iter()
         .map(|(id, sender)| (id, sender.finish()))
         .collect();
-    if let Some(error) = failure {
-        // "Please wait" followed by silence is not the same as silence.
-        let waiting = lines(text).any(|line| pending_from(line, extended).is_some());
-        return Err(match error {
-            ElmError::NoData if waiting => ElmError::Pending,
-            other => other,
-        });
+    let waiting = refusals(text, extended, PENDING);
+    let failure = match failure {
+        // "Please wait" followed by silence is not the same as silence, and neither is an answer.
+        Some(ElmError::NoData) if !waiting.is_empty() => Some(ElmError::Pending),
+        Some(ElmError::NoData) if !replies.is_empty() => Some(ElmError::Truncated),
+        None if replies.is_empty() => Some(ElmError::Empty),
+        other => other,
+    };
+    Parsed {
+        replies,
+        failure,
+        doubts,
+        waiting,
     }
-    if replies.is_empty() {
-        return Err(ElmError::Empty);
-    }
-    Ok(replies)
 }
 
 #[cfg(test)]
@@ -286,7 +363,7 @@ mod tests {
         let message = vec![vec![0x62, 0xF1, 0x20, 0x41]];
         for text in [
             "1F 40 2E 80 04 62 F1 20 41 00 00 00\r",
-            "1F402E80 04 62 F1 20 41\r",
+            "1F402E80 04 62 F1 20 41 00 00 00\r",
         ] {
             let replies = parse_reply(text, true).unwrap();
             assert_eq!(
@@ -302,8 +379,9 @@ mod tests {
         ] {
             assert_eq!(parse_reply(text, true), Err(ElmError::Garbled), "{text:?}");
         }
-        assert_eq!(pending_from("1F 40 2E 80 03 7F 22 78", true), Some(id));
-        assert_eq!(pending_from("1F 40 2E 80 03 7F 22 78", false), None);
+        let waiting = |extended| refusals("1F 40 2E 80 03 7F 22 78", extended, PENDING);
+        assert_eq!(waiting(true), [Some(id)].into());
+        assert!(!waiting(false).contains(&Some(id)));
     }
 
     #[test]
@@ -332,7 +410,7 @@ mod tests {
 
     #[test]
     fn frame_numbers_wrap_after_f() {
-        let mut text = String::from("652 10 7E 00 00 00 00 00 00\r");
+        let mut text = String::from("652 10 84 00 00 00 00 00 00\r");
         for i in 1..=18 {
             text.push_str(&format!("652 2{:X} 01 01 01 01 01 01 01\r", i % 16));
         }
@@ -341,7 +419,7 @@ mod tests {
             .remove(&CanId::standard(0x652))
             .unwrap()
             .unwrap();
-        assert_eq!(message[0].len(), 126);
+        assert_eq!(message[0].len(), 132);
     }
 
     #[test]

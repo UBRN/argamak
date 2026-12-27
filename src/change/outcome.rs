@@ -1,9 +1,10 @@
 //! What is known after a change was started: what was sent, what the unit holds now, and what a person can do next.
 
 use super::refusal::zone_list;
-use super::{LinkLost, VaultError, closing_phrase};
+use super::{FaultList, LinkLost, VaultError, closing_phrase};
 use crate::common::ZoneId;
 use crate::store::{ChangeState, FaultCode, Plan};
+use std::collections::BTreeSet;
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,8 +44,17 @@ pub struct Outcome {
     pub volatile: Vec<ZoneId>,
     /// Other zones that differ and that a person accepted as they are.
     pub accepted: Vec<ZoneId>,
-    /// Fault codes that the unit did not have in the snapshot. `None` when that could not be compared.
+    /// The fault codes from before the change.
+    pub had: FaultList,
+    /// Whether the unit was asked for them after it.
+    pub compared: bool,
+    /// Fault codes that the unit did not have in the snapshot. Empty only when it is known that there are none; `None`
+    /// when nothing is known.
     pub new_faults: Option<Vec<FaultCode>>,
+    /// Codes that it gave and that may be new: two readings did not have them, or there is no list from before.
+    pub maybe_new: Vec<FaultCode>,
+    /// Why there may be more new codes than those.
+    pub faults_unknown: Option<String>,
     /// The connection broke before everything was compared.
     pub lost: Option<LinkLost>,
     /// The snapshot could not be loaded, so no other zone was compared. The change then stays open.
@@ -59,7 +69,7 @@ pub struct Outcome {
 
 impl Outcome {
     /// Nothing is known yet.
-    pub(super) fn new(change: &Plan, sent: Sent) -> Self {
+    pub(super) fn new(change: &Plan, sent: Sent, had: FaultList) -> Self {
         Self {
             zone: change.zone,
             snapshot: change.snapshot.clone(),
@@ -68,12 +78,57 @@ impl Outcome {
             changed: vec![],
             volatile: vec![],
             accepted: vec![],
+            had,
+            compared: false,
             new_faults: None,
+            maybe_new: vec![],
+            faults_unknown: None,
             lost: None,
             no_snapshot: None,
             not_compared: 0,
             unrecorded: None,
             in_one_copy: false,
+        }
+    }
+
+    /// Finds the fault codes that the unit did not have before the change.
+    pub(super) fn compare_faults(&mut self, now: &FaultList) {
+        self.compared = true;
+        let mut reasons = Vec::new();
+        let (new, maybe) = match self.had.note() {
+            None => {
+                let new: BTreeSet<_> = now.codes.difference(&self.had.codes).copied().collect();
+                let known = &self.had.codes | &new;
+                (new, now.seen_once.difference(&known).copied().collect())
+            }
+            // Where no code is, none is new.
+            Some(_) if now.codes.is_empty() && now.doubt.is_none() => Default::default(),
+            Some(note) => {
+                reasons.push(format!("before the change, {note}"));
+                (BTreeSet::new(), now.seen())
+            }
+        };
+        reasons.extend(now.doubt.clone());
+        // That there is no new one is good news, which only a whole list can give.
+        let whole = reasons.is_empty() && now.lost.is_none() && self.lost.is_none();
+        self.new_faults = (whole || !new.is_empty()).then(|| new.into_iter().collect());
+        self.maybe_new = maybe.into_iter().collect();
+        self.faults_unknown = (!reasons.is_empty()).then(|| reasons.join("; "));
+    }
+
+    /// Takes in what the unit has said about its fault codes by the end, `now`: more can come after they were compared,
+    /// while the unit is closed.
+    pub(super) fn hear_faults(&mut self, now: &FaultList) {
+        if self.compared {
+            self.compare_faults(now);
+            return;
+        }
+        // Nobody asked for them after the change, so only what is not known from before says something.
+        let late = now.seen();
+        let late: Vec<_> = late.difference(&self.had.seen()).copied().collect();
+        if !late.is_empty() {
+            self.maybe_new = late;
+            self.faults_unknown = self.faults_unknown.take().or_else(|| now.doubt.clone());
         }
     }
 
@@ -93,7 +148,7 @@ impl fmt::Display for Outcome {
         self.say_sent(f)?;
         self.say_held(f)?;
         self.say_others(f)?;
-        self.say_faults(f)?;
+        f.write_str(&self.about_faults())?;
         if let Some(error) = &self.unrecorded
             && self.in_one_copy
         {
@@ -199,35 +254,46 @@ impl Outcome {
         Ok(())
     }
 
-    fn say_faults(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// What is known about the fault codes, as sentences with a space before each.
+    pub(super) fn about_faults(&self) -> String {
+        let mut said = Vec::new();
         if let Some(lost) = &self.lost {
-            return write!(f, " Not everything was compared: {lost}.");
+            said.push(format!("Not everything was compared: {lost}."));
         }
         if let Some(error) = &self.no_snapshot {
-            return write!(
-                f,
-                " The other zones and the fault codes could not be compared, because the store failed: {error}."
-            );
+            said.push(format!(
+                "The other zones and the fault codes could not be compared, because the store failed: {error}."
+            ));
+        } else if let Some(reason) = self.faults_unknown.as_ref().filter(|_| self.lost.is_none()) {
+            said.push(format!(
+                "The fault codes could not be compared for certain: {reason}. Read them again before anything else is \
+                 changed."
+            ));
+        } else if let Some(note) = self.had.note() {
+            said.push(format!("Before the change, {note}."));
         }
-        let Some(codes) = &self.new_faults else {
-            return write!(
-                f,
-                " The fault codes could not be compared, because the unit did not give them."
-            );
-        };
-        if codes.is_empty() {
-            return write!(f, " No new fault codes.");
+        let new = self.new_faults.as_deref();
+        if new.is_some_and(<[_]>::is_empty) {
+            said.push("No new fault codes.".into());
         }
-        let codes: Vec<String> = codes.iter().map(FaultCode::to_string).collect();
-        write!(f, " New fault codes: {}.", codes.join(", "))?;
-        if self.holds == Holds::New {
-            write!(
-                f,
-                " If they come from this change, undo plans the way back to the old value; the unit may keep the codes \
+        let new = new.unwrap_or_default();
+        for (words, codes) in [
+            ("New fault codes", new),
+            ("Fault codes that may be new", &self.maybe_new),
+        ] {
+            if !codes.is_empty() {
+                let codes: Vec<String> = codes.iter().map(ToString::to_string).collect();
+                said.push(format!("{words}: {}.", codes.join(", ")));
+            }
+        }
+        if !(new.is_empty() && self.maybe_new.is_empty()) && self.holds == Holds::New {
+            said.push(
+                "If they come from this change, undo plans the way back to the old value; the unit may keep the codes \
                  in its memory."
-            )?;
+                    .into(),
+            );
         }
-        Ok(())
+        said.into_iter().map(|one| format!(" {one}")).collect()
     }
 
     fn say_next_steps(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

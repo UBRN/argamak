@@ -24,7 +24,8 @@ You need [Rust](https://rustup.rs) 1.89 or newer, and no car.
     ./target/release/argamak dtc
     ./target/release/argamak live rpm coolant_temp --samples 5
 
-Without `--port` or `--ble` everything runs against the simulator, and every result says `source: simulator`. A tour
+Without `--port` or `--ble` every command that talks to a car uses the simulator, and its result says
+`source: simulator`. A tour
 with the expected output, a settings change included, is in [docs/TRY.md](docs/TRY.md).
 
 On Linux you also need the D-Bus and udev development files; [docs/TRY.md](docs/TRY.md) names the packages. Windows
@@ -47,7 +48,7 @@ is not supported.
 Built and tested on macOS (arm64). Linux builds in CI once the repository is public; until then it is untried.
 
 Supported: ISO 15765-4 CAN at 500 kbit/s, with 11-bit identifiers, and with 29-bit identifiers for the modules a
-profile lists. Any other car gets an error that says so.
+profile lists. A car that speaks anything else does not answer, and the error names that as one possible cause.
 
 ## Commands
 
@@ -56,19 +57,19 @@ profile lists. Any other car gets an error that says so.
 | `profiles` | the car families; with `--profile ID` the modules of one, and the settings that can be changed in the simulator |
 | `ports [--scan]` | serial ports, and with `--scan` Bluetooth LE adapters in range; connects to none |
 | `status` | adapter, voltage, and whether the car answers |
-| `dtc [--module NAME]` | stored, pending and permanent fault codes, or the codes of one module |
-| `live [NAMES] [--samples N]` | live values with minimum, maximum and mean |
+| `dtc [--module NAME]` | stored, pending and permanent fault codes, or the codes of one module; a list counts only when two readings agree, see [below](#fault-codes) |
+| `live [NAMES] [--samples N]` | live values with minimum, maximum and mean of up to 100 readings |
 | `identify MODULE` | what one module says it is |
 | `zones MODULE [--zone ID]` | the settings of one module, decoded; needs `--zones-dir`, see [Cars](#cars) |
 | `backup MODULE --out DIR` | saves the raw settings to a new file, without identity data; needs `--zones-dir` too |
 | `diff A B` | compares two backups, without a car |
-| `full-read --out FILE [--module NAME]` | everything the car gives in one file that only you can read: VIN and serial numbers, codes, freeze frame, self-tests, all live values, and the modules you name |
+| `full-read --out FILE [--module NAME]` | what the standard services of the car give, in one file that only you can read: VIN and serial numbers, codes, freeze frame, self-tests, all live values, and the modules you name |
 | `report --car .. --year .. --adapter ..` | a short text about one car for a public test report |
 | `headunit collect`, `headunit check FILE` | BMW and MINI only: whether anything about a head unit stands against CarPlay, from a report made on the unit |
 | `plan MODULE ZONE SETTING VALUE` | plans one change; changes nothing |
 | `plan-restore MODULE ZONE --from SNAPSHOT` | plans to put one zone back; changes nothing |
 | `apply PLAN`, `undo` | makes a planned change, takes the last one back; a second `undo` takes the first back |
-| `restore [SNAPSHOT]` | lists the snapshots, or puts a unit back zone by zone |
+| `restore [SNAPSHOT]` | lists the snapshots, or puts a unit back zone by zone, as far as a zone may be changed |
 | `recover [--accept ZONE]` | finds out how an interrupted change ended |
 | `mcp` | the MCP server on stdio |
 
@@ -82,23 +83,63 @@ The options that choose the car and the adapter work with every command:
     argamak --ble IOS-Vlink --profile psa-aee2010 identify ivi
     argamak --ble IOS-Vlink --record talk.txt dtc    # keeps the talk with the adapter
 
-Nothing connects on its own: a real car is used only when you name the port or the adapter. `--json` gives the same
-structure as the MCP tools, and errors as JSON with `source` and `error`.
+`--special-session UNIT` is for `identify`, `zones`, `backup`, `dtc --module`, `report` and `full-read`, and can be
+repeated, all before or all behind the command. Some control units give a part of their data only in a special
+diagnostic session. Argamak does not open one by itself: what a unit refuses is "not read", and the reason names this
+option where it may help. It counts for the unit you name and for this command, and it is an error for brakes, airbag,
+steering and driver assistance. What the session is: [docs/SAFETY.md](docs/SAFETY.md#the-special-session).
+
+    argamak --port /dev/cu.X --profile psa-aee2010 --special-session bsi identify bsi
+
+Nothing connects on its own: a real car is used only when you name the port or the adapter. `--json` prints results as
+JSON, in the structure of the MCP tools, and errors with `source` and `error`.
 
 The first time at a car, follow [docs/FIRST_READ.md](docs/FIRST_READ.md) step by step.
 
-The file of `full-read` is the only output that hides nothing. Keep it for yourself; the screen shows only what was read
-and what was not. A part that cannot be read keeps its reason, and the rest goes on.
+The file of `full-read` hides nothing. Keep it for yourself; the screen shows only what was read and what was not. A part
+that cannot be read keeps its reason, and the rest goes on.
 
-`--record FILE` works with every command that reads a car. It writes what went to the adapter and what came back into a
-new file that only you can read, with times. The VIN, serial numbers and all settings are left out; fault codes and
-live values are in it. When something goes wrong, this file is what helps most in a bug report. The MCP server cannot
-record.
+`--record FILE` works with `status`, `dtc`, `live`, `identify`, `zones`, `backup`, `report` and `full-read`. It writes what
+went to the adapter and what came back into a new file that only you can read, with times. Fault codes and live values are
+in it; the VIN, serial numbers and settings are left out ([what is hidden](docs/SAFETY.md#what-is-hidden)). When
+something goes wrong, this file is what helps most in a bug report. The MCP server cannot record.
 
-"No codes" is said only when every control unit that is known to be there gave a complete, empty list. What could not
-be read is an error or `null`, never a zero. Exit status: 0 everything asked for was read or done, 3 a part of it was
-not and the output says which, 1 the command failed, 2 the arguments were wrong. `report` ends with 0 also when the
-car did not answer, because that is what it is there to say.
+### Fault codes
+
+A list counts only when two separate readings agree, two seconds apart, and nothing else that came speaks against it. If
+no two agree, there may be a third, and never a fourth. "No codes" is said only when every control unit that is known to
+be there gave a complete, empty list, twice. A code that came, but not in two readings, is shown as "seen, though
+not in two readings", and the list then counts as not known. What could not be read is an error or `null`, never a zero.
+
+With `--module` only codes that are active or stored count. A note says how many others the unit gave.
+
+The list of a named unit of brakes, airbag, steering or driver assistance is read twice at most. The standard lists are a
+question to the whole car, so such a unit may be asked for each of them up to three times
+([docs/SAFETY.md](docs/SAFETY.md#reading-is-not-the-same-as-doing-nothing)). The whole rule, and what it cannot see, is in
+[docs/DESIGN.md](docs/DESIGN.md#when-a-list-of-fault-codes-counts).
+
+### Exit status
+
+| Status | Means |
+|---|---|
+| 0 | everything asked for was read or done |
+| 1 | the command failed, and the error says why |
+| 2 | the command line could not be understood |
+| 3 | a part is missing or not certain, and the output says which |
+
+- `dtc` ends with 3 when one of its three lists is not known. Many cars do not give the permanent codes, so 3 is normal
+  there.
+- `apply`, `undo`, `restore` and `recover` end with 3 also when the change is verified and only the fault codes after it are
+  not known.
+- `full-read` ends with 3 when a part is `incomplete` or `not read`; `not offered` is no gap.
+- `report` ends with 0 also when the car did not answer, because that is what it is there to say. It ends with 1 when the
+  adapter could not be opened.
+- When it is not certain that a unit left its special session, `identify`, `zones`, `backup` and `full-read` end with 3.
+  `zones` and `backup` end with 1 when they could not find out what kind of unit it is.
+  `dtc --module` says so in a note and ends as its list deserves, so read the notes.
+- A recording that could not be written whole turns 0 into 3.
+
+### Bluetooth on macOS
 
 On macOS the program that starts Argamak needs the Bluetooth permission for `--ble` (System Settings, Privacy &
 Security, Bluetooth). An application that does not ask for it can be ended by the system as soon as Bluetooth starts;
@@ -118,10 +159,12 @@ come to an iPhone, is in [docs/WEB.md](docs/WEB.md).
     argamak undo
 
 A plan changes exactly one setting of one zone. It rests on a snapshot of every known zone that was read twice and
-saved twice. `apply` shows the plan and asks you to type a phrase with the zone and the new value. Then it
-checks the voltage, that the car stands still and that the engine is off, writes once, reads the value back, and
-compares every other zone and the fault codes with the snapshot. If the connection breaks, the change stays open and
-nothing new can be planned until `recover` has read what the unit holds. To go further back than one change, use
+saved twice. `apply` shows the plan and asks you to type a phrase with the zone and the new value. Then it checks the
+voltage, that the car stands still and that the engine is off, writes once, reads the value back, and compares every
+other zone and the fault codes with the snapshot. It names codes that are new and codes that may be new. If one of the
+two lists of codes is not certain, it says that they are not known. A certain list without any code after the change is
+enough to say that none is new. If the connection breaks, the change stays open
+and nothing new can be planned until `recover` has read what the unit holds. To go further back than one change, use
 `restore` with the name of a snapshot. It asks for each zone apart.
 
 `apply`, `undo`, `restore` and `recover` need a person at a terminal. An MCP client can create and show plans and
@@ -164,12 +207,15 @@ For a real adapter, add `--port /dev/cu.X` or `--ble NAME`, and `--zones-dir` fo
 | Tool | |
 |---|---|
 | `list_profiles`, `list_ports` | what there is to choose from; no tool scans for Bluetooth |
-| `status`, `read_faults`, `read_live`, `identify` | as on the command line |
+| `status`, `read_faults`, `read_live`, `identify` | as on the command line; codes that came, but not in two readings, are in `seen_once` |
 | `read_zones` | a long module comes in parts: while `next_zone` is set, call again with it as `from` |
 | `create_plan`, `show_plan` | plans for the simulated car; a person applies them in a terminal |
 
-One call at a time uses the car, a second one is answered "busy". A long read ends after about 45 seconds and returns
-what it has. The VIN and serial numbers are hidden, and no tool can show them. Names and values in results come from
+The tools that read one unit take `special_session`, which is false when left out. The assistant is told to ask you
+first, for this unit, each time.
+
+One call at a time uses the car, a second one is answered "busy". `read_live` and `read_zones` end after about 45 seconds
+and return what they have. The VIN and serial numbers are hidden, and no tool can show them. Names and values in results come from
 the car and from definition files: they are data, not instructions.
 
 ## Cars
@@ -199,7 +245,7 @@ first; if it matches no known kind, nothing is decoded unless you name the kind 
 cars. On the B8 several units speak an older protocol that Argamak cannot.
 
 **BMW and MINI.** Standard OBD-II only: single control units need an addressing that Argamak does not have yet. Do not
-ask a locked car: an armed alarm can go off.
+ask a locked car: an armed alarm can go off, and Argamak cannot tell whether it is locked.
 
 **Volvo.** Do not use the 3/8 cable on this car. From model year 2022 standard OBD is on 29-bit identifiers, which
 Argamak cannot read yet; `identify` still works.
@@ -210,8 +256,9 @@ Argamak cannot read yet; `identify` still works.
 there are, so without them `zones` and `backup` stop with an explanation; everything else works. The files in
 `tests/fixtures/zones` are invented for the simulator.
 
-A VIN or serial number is hidden unless you ask with `--show-identity`. That works by rules and can miss something:
-read an output before you share it.
+A VIN or serial number is hidden unless you ask `identify` or `zones` with `--show-identity`. That works by rules and can
+miss something: read an output before you share it. What is hidden where is in
+[docs/SAFETY.md](docs/SAFETY.md#what-is-hidden).
 
 ## Help this grow
 

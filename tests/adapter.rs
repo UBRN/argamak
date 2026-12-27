@@ -60,7 +60,7 @@ fn a_lost_run_of_characters_never_changes_a_code_list() {
 }
 
 #[test]
-fn standard_frames_are_full_and_others_are_full_or_cut_to_their_length() {
+fn one_reply_on_its_own_proves_only_full_frames() {
     let one = |text: &str| {
         parse_reply(text, false)
             .unwrap()
@@ -71,6 +71,12 @@ fn standard_frames_are_full_and_others_are_full_or_cut_to_their_length() {
     for short in [
         "7E8 02 43 00",
         "7E8 10 08 43 03 01 71 03 00\r7E8 21 04 20",
+        // cut to the length, or filled and then damaged
+        "652 04 62 A0 01 00",
+        "652 04 62 A0 01 1A",
+        "652 10 0A 62 F1 8C 41 42 43\r652 21 44 45 46 40",
+        // a byte that came twice, or a filler that nobody has seen
+        "652 06 62 A0 01 41 42 43 43",
         // neither full nor cut to the length: a byte is missing or extra
         "652 04 62 A0 01 01 00",
         "652 10 0A 62 F1 8C 41 42 43\r652 21 44 45 46 47 00",
@@ -79,8 +85,11 @@ fn standard_frames_are_full_and_others_are_full_or_cut_to_their_length() {
     }
     for whole in [
         "7E8 02 43 00 00 00 00 00 00",
+        "652 04 62 A0 01 01 AA AA AA",
+        // Nothing that is filled ends like that.
         "652 04 62 A0 01 01",
         "652 10 0A 62 F1 8C 41 42 43\r652 21 44 45 46 47",
+        "652 10 0A 62 F1 8C 41 42 43\r652 21 44 45 46 47 00 00 00",
     ] {
         assert!(one(whole).is_ok(), "{whole:?}");
     }
@@ -123,6 +132,35 @@ fn echo_or_missing_headers_mean_the_adapter_restarted() {
     let faults = read::faults(&psa(), car).unwrap();
     assert!(faults.stored.reason.unwrap().contains("restarted"));
     assert_eq!(sent_after(&log, "03"), [""; 0]);
+}
+
+/// A lost line end joins the answer to the echo. After a restart no request would go to the unit it is for.
+#[test]
+fn an_echo_that_ran_together_with_the_answer_is_one_too() {
+    for (command, reply) in [
+        ("ATSTFF", "ATSTFFOK"),
+        ("ATSTFF", "ATSTFF OK"),
+        ("ATSTFF", "ATSTFF\rOK"),
+        ("ATCRA 644", "ATCRA 644OK"),
+        ("ATCRA 644", "ATCRA 644 OK"),
+        ("ATH1", "ATH1OK"),
+    ] {
+        let (car, log) = self::car(&[(command, reply)]);
+        let error = read::module_faults(&psa(), car, "airbag").err().unwrap();
+        assert!(error.contains("restarted"), "{reply:?}: {error}");
+        assert_eq!(sent_after(&log, command), [""; 0], "{reply:?}");
+    }
+    for reply in ["22A00162 A0 01 01", "22A001652 04 62 A0 01 01 00 00 00"] {
+        let (car, log) = self::car(&[("22A001", reply)]);
+        let zones = zone(car, None);
+        assert!(zones.is_err() || !zones.unwrap().zones[0].ok, "{reply:?}");
+        assert_eq!(sent_after(&log, "22A001"), [""; 0], "{reply:?}");
+    }
+    // The name of the unit is lost, and its line begins like the request.
+    let (mut car, _) = self::car(&[("03", "7E8 04 43 01 01 71 00 00 00")]);
+    car.answer_first("03", "03 7F 03 11 00 00 00 00");
+    let stored = read::faults(&psa(), car).unwrap().stored;
+    assert_eq!(stored.codes.as_deref(), Some(&["P0171".to_owned()][..]));
 }
 
 #[test]
@@ -182,40 +220,34 @@ fn a_unit_that_stays_busy_is_asked_four_times_at_most() {
 }
 
 #[test]
-fn busy_followed_by_the_answer_is_an_answer() {
-    let reply = format!("{BUSY}\r652 04 62 A0 01 01 00 00 00");
-    let (car, log) = self::car(&[("22A001", &reply)]);
-    let zones = zone(car, Some("A001")).unwrap();
-    assert_eq!(zones.zones[0].raw.as_deref(), Some("01"));
-    assert_eq!(times(&log, "22A001"), 1);
-
-    let reply = format!("{BUSY}\r652 03 7F 22 31 00 00 00 00");
-    let (car, _) = self::car(&[("22A001", &reply)]);
-    let (mut elm, _) = Elm::start(car).unwrap();
-    let answers = elm.request(&Request::read_identifier(0xA001)).unwrap();
-    // no header was set up, so the script alone decides who answers
-    let answer = answers.into_values().next().unwrap();
-    assert_eq!(answer, Err(ElmError::Negative(0x31)));
+fn a_value_or_a_refusal_right_behind_busy_is_asked_for_again() {
+    for behind in ["04 62 A0 01 07 00 00 00", "03 7F 22 31 00 00 00 00"] {
+        let (mut car, log) = self::car(&[]);
+        car.answer_first("22A001", &format!("{BUSY}\r652 {behind}"));
+        let zones = zone(car, Some("A001")).unwrap();
+        assert_eq!(zones.zones[0].raw.as_deref(), Some("01"));
+        assert_eq!(times(&log, "22A001"), 2);
+    }
 }
 
 #[test]
 fn an_answer_already_given_survives_the_retry_for_a_busy_unit() {
-    let (mut car, log) = self::car(&[("03", "7E8 02 43 00 00 00 00 00 00")]);
-    car.answer_first(
-        "03",
-        "7E8 04 43 01 01 71 00 00 00\r7E9 03 7F 03 21 00 00 00 00",
-    );
+    let both = "7E8 06 49 00 54 40 00 00 00\r7E9 03 7F 09 21 00 00 00 00";
+    // The first unit says nothing more after its answer.
+    let (mut car, log) = self::car(&[("0900", "7E9 03 7F 09 21 00 00 00 00")]);
+    car.answer_first("0900", both);
     let (mut elm, _) = Elm::start(car).unwrap();
-    let answers = elm.request(&Request::stored_codes()).unwrap();
+    elm.request(&Request::current_data(0x00)).unwrap();
+    let answers = elm.request(&Request::vehicle_info(0x00)).unwrap();
     assert_eq!(
         answers[&CanId::standard(0x7E8)],
-        Ok(vec![0x43, 0x01, 0x01, 0x71])
+        Ok(vec![0x49, 0x00, 0x54, 0x40, 0x00, 0x00])
     );
     assert_eq!(
         answers[&CanId::standard(0x7E9)],
         Err(ElmError::Negative(0x21))
     );
-    assert_eq!(times(&log, "03"), 4);
+    assert_eq!(times(&log, "0900"), 4);
 }
 
 #[test]
@@ -268,6 +300,15 @@ fn a_frame_that_was_short_once_does_not_make_shorter_ones_good() {
     // The first answer loses its last byte, and the code list a byte in the middle.
     let mut car = Simulator::new();
     car.answer_first("0100", "7E8 06 41 00 9E 3E 80 01");
+    car.answer_first("03", "7E8 06 43 02 71 04 20 00");
+    car.answer("03", "7E8 06 43 02 01 71 04 20 00");
+    let faults = read::faults(&psa(), Box::new(car)).unwrap();
+    assert!(faults.stored.ok && faults.pending.ok);
+    assert_eq!(faults.stored.codes.unwrap(), ["P0171", "P0420"]);
+
+    // One that loses the same byte every time is not read at all: the unit fills its frames.
+    let mut car = Simulator::new();
+    car.answer_first("0100", "7E8 06 41 00 9E 3E 80 01");
     car.answer("03", "7E8 06 43 02 71 04 20 00");
     let faults = read::faults(&psa(), Box::new(car)).unwrap();
     assert!(!faults.stored.ok && faults.stored.codes.is_none());
@@ -293,7 +334,14 @@ fn a_unit_that_does_not_fill_its_frames_is_known_after_a_busy_answer_or_a_late_s
 #[test]
 fn a_frame_that_lost_a_byte_is_noticed_in_a_unit_that_fills_its_frames() {
     // The unit sent 11 22 33 and filled the frame; the 22 was lost on the way.
-    let (car, _) = car(&[("22A003", "652 06 62 A0 03 11 33 00")]);
+    let (mut car, _) = car(&[("22A003", "652 06 62 A0 03 11 22 33 00")]);
+    car.answer_first("22A003", "652 06 62 A0 03 11 33 00");
     let zones = zone(car, Some("A003")).unwrap();
-    assert!(!zones.zones[0].ok, "{:?}", zones.zones[0].raw);
+    assert_eq!(zones.zones[0].raw.as_deref(), Some("11 22 33"));
+
+    // Lost every time: the zones before it show that the unit fills such frames.
+    let (car, _) = self::car(&[("22A003", "652 06 62 A0 03 11 33 00")]);
+    let zones = self::zone(car, None).unwrap();
+    let damaged = zones.zones.iter().find(|zone| zone.zone == "A003").unwrap();
+    assert!(!damaged.ok, "{:?}", damaged.raw);
 }

@@ -237,6 +237,55 @@ fn what_is_left_over_behind_a_long_reply_is_hidden() {
     assert!(text.contains("652 21 34 80 01 02 00 00 00"), "{text}");
 }
 
+/// The end of a vehicle number that comes late, behind the beginning of another long reply.
+#[test]
+fn a_long_reply_does_not_go_on_with_a_part_of_another_one() {
+    // The part between them is missing, or it is the turn of a part of just this length.
+    let start = "7E8 10 14 43 09 01 71 03 00";
+    let own = "7E8 21 04 20 01 02 03 04 05";
+    let tail = "30 31 32 33 34 35 36";
+    for late in [
+        format!("{start}\r7E8 22 {tail}"),
+        format!("{start}\r{own}\r7E8 23 {tail}"),
+        format!("{start}\r{own}\r7E8 22 {tail}"),
+        format!("{start}\r7E8 22 {tail}\r7E8 21 {tail}"),
+        format!("7E8 10 13 43 09 01 71 03 00\r{own}\r7E8 22 {tail}"),
+    ] {
+        let text = answer("03", &late);
+        assert!(!text.contains("34 35"), "{late:?}\n{text}");
+        assert!(text.contains("7E8 10 1"), "{text}");
+    }
+    let whole = answer(
+        "03",
+        &format!("{start}\r{own}\r7E8 22 01 07 00 00 00 00 00"),
+    );
+    assert!(whole.contains("7E8 22 01 07 00 00"), "{whole}");
+}
+
+/// The same with a line that is joined to the late one, or with something behind it: what is left of the number
+/// does not stand alone in its line.
+#[test]
+fn a_piece_of_a_vehicle_number_among_other_bytes_is_hidden() {
+    let start = "7E8 10 14 43 09 01 71 03 00\r7E8 21 04 20 01 02 03 04 05";
+    for late in [
+        format!("{start}\r7E8 22 00 31 32 33 34 35 36"),
+        format!("{start}\r7E8 22 01 07 00 34 35 36 00"),
+        "7E8 10 0C 43 05 01 71 03 00\r7E8 21 31 32 33 34 35 36 00".into(),
+        "7E8 10 08 43\r7E8 21 01 31 32 33 34 35 36".into(),
+        "7E8 10 0C 43 05 01 71 31 32\r7E8 21 33 00 07 01 08 01 00".into(),
+        "7E8 04 43 31 32 33 34 35 36".into(),
+    ] {
+        let text = answer("03", &late);
+        for piece in ["31 32", "32 33", "34 35", "35 36"] {
+            assert!(!text.contains(piece), "{late:?}\n{text}");
+        }
+    }
+    // Codes and values that only look a little like that stay.
+    for codes in ["7E8 04 43 01 45 21 00 00 00", "7E8 06 43 02 C1 00 31 41 00"] {
+        assert!(answer("03", codes).contains(codes), "{codes}");
+    }
+}
+
 #[test]
 fn a_long_reply_does_not_go_on_after_a_line_that_nobody_can_read() {
     let late =

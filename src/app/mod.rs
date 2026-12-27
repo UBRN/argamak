@@ -24,6 +24,8 @@ mod headunit_text;
 mod mcp;
 pub mod page;
 #[cfg(not(target_family = "wasm"))]
+mod safety_units;
+#[cfg(not(target_family = "wasm"))]
 mod terminal;
 #[cfg(not(target_family = "wasm"))]
 mod text;

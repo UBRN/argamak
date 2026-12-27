@@ -36,10 +36,6 @@ impl ChangeRequest {
         Ok(ChangeRequest(request))
     }
 
-    pub(super) fn service(&self) -> u8 {
-        self.0.first().copied().unwrap_or_default()
-    }
-
     pub(super) fn bytes(&self) -> &[u8] {
         &self.0
     }

@@ -257,7 +257,7 @@ fn a_damaged_snapshot_does_not_let_another_unit_answer() {
 fn recover_shows_fault_codes_that_came_since_the_snapshot() {
     let (mut unit, mut vault) = open(ChangeState::Intended);
     unit.set(LIGHTS, &LIGHTS_ON);
-    unit.faults = FaultRead::Codes(BTreeSet::from([NEW_FAULT]));
+    unit.faults = codes(&[NEW_FAULT]);
     let outcome = try_recover(&mut unit, &mut vault, &rules())
         .unwrap()
         .unwrap();

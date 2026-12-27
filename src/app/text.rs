@@ -1,12 +1,13 @@
 //! Results of reading as text for a terminal. Each function also says whether everything that was
 //! asked for was read.
 
+use crate::car::ModuleCode;
 use crate::common::clean;
 use crate::knowledge::Module;
 use crate::knowledge::definitions::Decoded;
 use crate::read::{
-    Check, Diff, Faults, FullSummary, Identified, Live, ModuleFaults, Ports, Profiles, Status,
-    TestReport, Written, Zones,
+    Check, Diff, Faults, FullSummary, Identified, Live, ModuleFaults, Ports, Profiles, SEEN_ONCE,
+    Status, TestReport, Written, Zones,
 };
 
 pub fn notes(out: &mut String, notes: &[String]) {
@@ -113,11 +114,17 @@ pub fn faults(f: &Faults) -> (String, bool) {
     for (name, list) in lists {
         let reason = list.reason.as_deref().unwrap_or_default();
         let codes = list.codes.as_ref().map(|codes| codes.join(" "));
-        let line = match codes {
-            Some(codes) if list.ok && codes.is_empty() => "no codes".into(),
-            Some(codes) if list.ok => codes,
-            Some(codes) => format!("INCOMPLETE {codes} ({reason})"),
-            None => format!("ERROR {reason}"),
+        let once = match list.seen_once.is_empty() {
+            true => None,
+            false => Some(format!("{}, {SEEN_ONCE}", list.seen_once.join(" "))),
+        };
+        let line = match (codes, once) {
+            (Some(codes), _) if list.ok && codes.is_empty() => "no codes".into(),
+            (Some(codes), _) if list.ok => codes,
+            (None, None) => format!("ERROR {reason}"),
+            (None, Some(once)) => format!("NOT KNOWN, but {once} ({reason})"),
+            (Some(codes), None) => format!("INCOMPLETE {codes} ({reason})"),
+            (Some(codes), Some(once)) => format!("INCOMPLETE {codes}; {once} ({reason})"),
         };
         say!(out, "{name}: {line}");
     }
@@ -127,33 +134,34 @@ pub fn faults(f: &Faults) -> (String, bool) {
 
 pub fn module_faults(f: &ModuleFaults) -> (String, bool) {
     let mut out = format!(
-        "source: {}\nprofile: {}, module: {}, status mask {}\n",
+        "source: {}\nprofile: {}, module: {}, session: {}, status mask {}\n",
         f.source.word(),
         f.profile,
         f.module,
+        f.session,
         f.status_mask
     );
     let reason = f.reason.as_deref().unwrap_or_default();
     match &f.codes {
-        None => {
-            say!(out, "ERROR {reason}");
-        }
-        Some(codes) => {
-            if f.ok && codes.is_empty() {
-                out.push_str("no codes\n");
-            }
-            if !f.ok {
-                say!(out, "INCOMPLETE ({reason})");
-            }
-            for code in codes {
-                let flags: Vec<&str> = [(code.active, "active now"), (code.stored, "stored")]
-                    .into_iter()
-                    .filter_map(|(set, word)| set.then_some(word))
-                    .collect();
-                let flags = flags.join(", ");
-                say!(out, "{}: {flags} (status {})", code.code, code.status);
-            }
-        }
+        None if f.seen_once.is_empty() => say!(out, "ERROR {reason}"),
+        None => say!(out, "NOT KNOWN ({reason})"),
+        Some(codes) if f.ok && codes.is_empty() => out.push_str("no codes\n"),
+        Some(_) if f.ok => {}
+        Some(_) => say!(out, "INCOMPLETE ({reason})"),
+    }
+    let mut show = |code: &ModuleCode, once: &str| {
+        let flags = [(code.active, "active now"), (code.stored, "stored")];
+        let flags = flags
+            .into_iter()
+            .filter_map(|(set, word)| set.then_some(word));
+        let flags = flags.collect::<Vec<_>>().join(", ");
+        say!(out, "{}: {flags} (status {}){once}", code.code, code.status);
+    };
+    for code in f.codes.iter().flatten() {
+        show(code, "");
+    }
+    for code in &f.seen_once {
+        show(code, &format!(", {SEEN_ONCE}"));
     }
     notes(&mut out, &f.notes);
     (out, f.ok)
@@ -161,10 +169,11 @@ pub fn module_faults(f: &ModuleFaults) -> (String, bool) {
 
 pub fn identified(i: &Identified) -> (String, bool) {
     let mut out = format!(
-        "source: {}\nprofile: {}, module: {}\n",
+        "source: {}\nprofile: {}, module: {}, session: {}\n",
         i.source.word(),
         i.profile,
-        i.module
+        i.module,
+        i.session
     );
     for one in &i.identifiers {
         let reason = one.reason.as_deref().unwrap_or("");
@@ -252,11 +261,12 @@ pub fn zones(z: &Zones) -> (String, bool) {
 
 pub fn written(w: &Written) -> (String, bool) {
     let mut out = format!(
-        "source: {}\nwritten: {}\ndefinitions: {}, chosen by {}\nzones saved: {}, failed: {}\n",
+        "source: {}\nwritten: {}\ndefinitions: {}, chosen by {}\nsession: {}\nzones saved: {}, failed: {}\n",
         w.source.word(),
         clean(&w.file.display().to_string()),
         clean(&w.definitions.file),
         w.definitions.chosen_by,
+        w.session,
         w.saved,
         w.failed
     );
@@ -329,12 +339,16 @@ pub fn full(f: &FullSummary) -> (String, bool) {
             .map(|reason| format!(" ({})", clean(reason)));
         say!(
             out,
-            "{}: {}{}",
+            "{}: {}{}{}",
             part.what,
             part.state,
+            part.session
+                .map(|session| format!(", {session} session"))
+                .unwrap_or_default(),
             reason.unwrap_or_default()
         );
     }
+    notes(&mut out, &f.notes);
     (out, f.complete)
 }
 
@@ -367,4 +381,79 @@ pub fn report(r: &TestReport) -> (String, bool) {
         }
     }
     (out, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::Source;
+    use crate::read::CodeList;
+
+    fn list(codes: Option<&[&str]>, seen_once: &[&str], readings: usize) -> CodeList {
+        let texts = |codes: &[&str]| codes.iter().map(ToString::to_string).collect();
+        let ok = codes.is_some() && seen_once.is_empty();
+        CodeList {
+            ok,
+            codes: codes.map(texts),
+            seen_once: texts(seen_once),
+            readings,
+            reason: (!ok).then(|| "why".into()),
+        }
+    }
+
+    #[test]
+    fn a_code_that_came_once_is_shown_as_that_and_the_list_is_not_known() {
+        let (text, whole) = faults(&Faults {
+            source: Source::Vehicle,
+            profile: "generic-obd".into(),
+            stored: list(None, &["P0171", "P0420"], 3),
+            pending: list(Some(&["P0301"]), &["P0302"], 3),
+            permanent: list(None, &["P0171"], 1),
+            notes: Vec::new(),
+        });
+        assert_eq!(
+            text,
+            "source: vehicle\n\
+             stored: NOT KNOWN, but P0171 P0420, seen, though not in two readings (why)\n\
+             pending: INCOMPLETE P0301; P0302, seen, though not in two readings (why)\n\
+             permanent: NOT KNOWN, but P0171, seen, though not in two readings (why)\n"
+        );
+        assert!(!whole);
+    }
+
+    #[test]
+    fn a_code_of_a_module_that_came_once_is_shown_as_that() {
+        let code = |code: &str| ModuleCode {
+            bytes: [0; 3],
+            code: code.into(),
+            status: "08".into(),
+            active: false,
+            stored: true,
+            doubtful: false,
+        };
+        let mut found = ModuleFaults {
+            source: Source::Vehicle,
+            profile: "psa-aee2010".into(),
+            module: "abs".into(),
+            session: "default",
+            status_mask: "09".into(),
+            ok: false,
+            codes: None,
+            seen_once: vec![code("C1234-56")],
+            readings: 2,
+            reason: Some("why".into()),
+            cleanup: None,
+            notes: Vec::new(),
+        };
+        let lines = |found: &ModuleFaults| {
+            let (text, whole) = module_faults(found);
+            assert!(!whole);
+            text.lines().skip(2).map(str::to_owned).collect::<Vec<_>>()
+        };
+        let once = "C1234-56: stored (status 08), seen, though not in two readings";
+        assert_eq!(lines(&found), ["NOT KNOWN (why)", once]);
+        found.codes = Some(vec![code("U0100-00")]);
+        let sure = "U0100-00: stored (status 08)";
+        assert_eq!(lines(&found), ["INCOMPLETE (why)", sure, once]);
+    }
 }

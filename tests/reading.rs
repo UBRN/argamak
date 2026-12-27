@@ -6,7 +6,7 @@ mod common;
 use argamak::car::Config;
 use argamak::link::sim::Simulator;
 use argamak::read;
-use common::{car, config, fixtures, psa, scratch, times, vehicle};
+use common::{car, config, fixtures, psa, scratch, times, vehicle, with_session};
 
 fn read_all(config: &Config, car: Box<Simulator>, module: &str) -> Result<read::Zones, String> {
     common::read_zones(config, car, module, None)
@@ -148,7 +148,7 @@ fn the_first_cause_of_a_lost_connection_ends_the_sampling_and_is_named() {
 fn a_unit_that_answered_once_and_then_not_is_not_forgotten() {
     // Neither unit fills its frames, so the question is asked again to be sure.
     let mut car = car(&[("0100", "7E9 06 41 00 80 00 00 01")]);
-    car.answer_first("0100", "7E8 06 41 00 BE 3E B8 11\r7E9 06 41 00 80 00 00 01");
+    car.answer_first("0100", "7E8 06 41 00 BE 3E B8 10\r7E9 06 41 00 80 00 00 01");
     let status = read::status(&psa(), car).unwrap();
     assert_eq!(status.control_units, ["7E8", "7E9"]);
     assert!(!status.car_answers);
@@ -212,7 +212,7 @@ fn a_module_that_fell_back_to_the_default_session_is_reopened() {
     let mut fallen = Box::new(Simulator::new());
     fallen.answer_first("22B002", LEFT_SESSION);
     let log = fallen.log();
-    let zones = read_all(&psa(), fallen, "bsi").unwrap();
+    let zones = read_all(&with_session(psa(), "bsi"), fallen, "bsi").unwrap();
     assert!(zone(&zones, "B002").ok, "{:?}", zone(&zones, "B002").reason);
     assert_eq!(times(&log, "1003"), 2);
     assert!(
@@ -229,7 +229,7 @@ fn a_module_that_keeps_falling_back_is_not_reopened_forever() {
     let stubborn = after.map(|command| (command, LEFT_SESSION));
     let stubborn = car(&stubborn);
     let log = stubborn.log();
-    let zones = read_all(&psa(), stubborn, "bsi").unwrap();
+    let zones = read_all(&with_session(psa(), "bsi"), stubborn, "bsi").unwrap();
     assert!(!zone(&zones, "F190").ok);
     assert_eq!(times(&log, "1003"), 3);
 }
@@ -397,7 +397,7 @@ fn stop_after(after: u32) -> read::Stop {
 
 #[test]
 fn a_stopped_zone_read_gives_what_it_has_and_leaves_the_session() {
-    let config = psa();
+    let config = with_session(psa(), "bsi");
     let limit = read::Limit {
         stop: Some(stop_after(7)),
         ..read::Limit::default()
@@ -518,7 +518,7 @@ fn nothing_more_is_sent_after_a_mistake_in_the_program() {
     let log = car.log();
     let car = Box::new(Breaking(car, "22B002"));
     let broken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        common::read_zones(&psa(), car, "bsi", None)
+        common::read_zones(&with_session(psa(), "bsi"), car, "bsi", None)
     }));
     assert!(broken.is_err());
     assert_eq!(times(&log, "1003"), 1);

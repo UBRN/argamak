@@ -6,7 +6,7 @@ use crate::app::{Start, changing};
 use crate::car::Config;
 use crate::common::{Source, parse_zone_id};
 use crate::link::{Line, Transport};
-use crate::read::{self, Limit, Stop};
+use crate::read::{self, CodeList, Limit, Stop};
 use rmcp::ErrorData;
 use rmcp::model::JsonObject;
 use serde::Deserialize;
@@ -51,6 +51,8 @@ struct ZoneArguments {
     module: String,
     zone: Option<String>,
     from: Option<String>,
+    #[serde(default)]
+    special_session: bool,
 }
 
 #[derive(Deserialize)]
@@ -72,12 +74,16 @@ struct ShowArguments {
 #[serde(deny_unknown_fields)]
 struct FaultArguments {
     module: Option<String>,
+    #[serde(default)]
+    special_session: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ModuleArguments {
     module: String,
+    #[serde(default)]
+    special_session: bool,
 }
 
 /// Reads the arguments. A client's values are never repeated in the error.
@@ -100,6 +106,11 @@ fn answer<T: serde::Serialize>(
     let failed = nothing(&result);
     let value = serde_json::to_value(result).map_err(|e| e.to_string())?;
     Ok((value, failed))
+}
+
+/// Whether nobody learns anything from a list. One that is not whole can still hold codes.
+fn says_nothing(list: &CodeList) -> bool {
+    list.codes.is_none() && list.seen_once.is_empty()
 }
 
 pub type Cancelled = Box<dyn Fn() -> bool + Send>;
@@ -171,6 +182,16 @@ fn open(config: &Config, cancelled: Cancelled) -> Result<Box<dyn Transport>, Str
     Ok(Box::new(Stoppable::new(config.target.open()?, cancelled)))
 }
 
+/// The settings of one call. A yes to the extended session counts for this unit and this call, so it is
+/// never kept.
+fn for_call(config: &Config, module: &str, special_session: bool) -> Result<Config, String> {
+    let mut config = config.clone();
+    if special_session {
+        config.allow_special_session(module)?;
+    }
+    Ok(config)
+}
+
 /// Arguments are checked in full before anything is opened.
 pub fn job(name: &str, arguments: Option<JsonObject>) -> Result<Job, ErrorData> {
     Ok(match name {
@@ -190,21 +211,36 @@ pub fn job(name: &str, arguments: Option<JsonObject>) -> Result<Job, ErrorData> 
                 answer(status, |_| false)
             })
         }
-        "read_faults" => match parse::<FaultArguments>(arguments)?.module {
-            None => car_job(|config, cancelled| {
+        "read_faults" => match parse(arguments)? {
+            FaultArguments {
+                module: None,
+                special_session,
+            } => car_job(move |config, cancelled| {
+                if special_session {
+                    return Err("special_session is for one unit: name the module".into());
+                }
                 let faults = open(config, cancelled).and_then(|car| read::faults(config, car));
-                answer(faults, |f| !(f.stored.ok || f.pending.ok || f.permanent.ok))
+                answer(faults, |f| {
+                    [&f.stored, &f.pending, &f.permanent]
+                        .into_iter()
+                        .all(says_nothing)
+                })
             }),
-            Some(module) => car_job(move |config, cancelled| {
+            FaultArguments {
+                module: Some(module),
+                special_session,
+            } => car_job(move |config, cancelled| {
+                let config = &for_call(config, &module, special_session)?;
                 read::plan_faults(config, &module)?;
                 let faults = open(config, cancelled)
                     .and_then(|car| read::module_faults(config, car, &module));
-                answer(faults, |f| f.codes.is_none())
+                answer(faults, |f| f.codes.is_none() && f.seen_once.is_empty())
             }),
         },
         "identify" => {
             let args: ModuleArguments = parse(arguments)?;
             car_job(move |config, cancelled| {
+                let config = &for_call(config, &args.module, args.special_session)?;
                 read::plan_identify(config, &args.module)?;
                 let found = open(config, cancelled)
                     .and_then(|car| read::identify(config, car, &args.module, false));
@@ -226,6 +262,7 @@ pub fn job(name: &str, arguments: Option<JsonObject>) -> Result<Job, ErrorData> 
         "read_zones" => {
             let args: ZoneArguments = parse(arguments)?;
             car_job(move |config, cancelled| {
+                let config = &for_call(config, &args.module, args.special_session)?;
                 let plan = read::plan_zones(config, &args.module, args.zone.as_deref())?;
                 let from = args
                     .from
@@ -265,4 +302,23 @@ pub fn job(name: &str, arguments: Option<JsonObject>) -> Result<Job, ErrorData> 
         }
         _ => return Err(ErrorData::invalid_params("unknown tool", None)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_with_a_code_is_not_nothing_although_a_unit_is_missing() {
+        let list = |codes: Option<&str>, once: Option<&str>| CodeList {
+            ok: false,
+            codes: codes.map(|code| vec![code.to_owned()]),
+            seen_once: once.map(str::to_owned).into_iter().collect(),
+            readings: 2,
+            reason: Some("control unit 7E9 did not answer".into()),
+        };
+        assert!(says_nothing(&list(None, None)));
+        assert!(!says_nothing(&list(Some("P0171"), None)));
+        assert!(!says_nothing(&list(None, Some("P0171"))));
+    }
 }

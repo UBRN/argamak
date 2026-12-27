@@ -12,8 +12,8 @@ proof that a car is safe to drive.
 
 Argamak cannot change a car. One short list in the code ([src/car/guard.rs](../src/car/guard.rs)) decides what may be
 sent: read fault codes, current values, the values kept with a fault, the results of the car's own tests, the vehicle
-number and calibrations, read one identifier, and switch between the normal and the extended diagnostic session.
-Anything else is refused before a byte leaves the computer.
+number and calibrations, read one identifier, and switch between the normal and the special diagnostic session, which
+needs your yes ([below](#the-special-session)). Anything else is refused before a byte leaves the computer.
 
 It can change settings of its **simulator**. Those requests are a type of their own, and only the simulator has a
 function that takes them. No option, setting or argument sends one to a serial port or Bluetooth.
@@ -26,21 +26,48 @@ function that takes them. No option, setting or argument sends one to a serial p
 | Security access, keys, PINs, immobiliser, mileage | A reader does not need them, and mistakes or misuse cost dearly. Only the simulated units can be unlocked, for comfort settings |
 | Sending your own request or adapter command | It would go around the list |
 | Reading any identifier on Volvo SPA modules | Such a read has [upset a driver assistance module](https://github.com/kylegordon/polestar4-doip) on a related car. Only a fixed list is read |
-| Scanning all modules | On related cars a scan that reached the brake module has raised warnings. You name one module |
+| Scanning all modules | On related cars a scan that reached the brake module has raised warnings. You name each module |
 | Guessing which definitions fit a unit | The wrong file gives believable wrong values |
 | Connecting on its own | A real car is used only when you name the port or the Bluetooth adapter |
-| Carrying on when in doubt | After a timeout or an adapter reset nothing more is sent on that connection |
+| Carrying on when in doubt | After a timeout or an adapter reset nothing more is sent on that connection. Only the reset at its very start is sent once more. `report` and `full-read` go on over a new one |
 
 An assistant connected over MCP has the same limits. It also cannot change the target, unhide identity data, or
 apply a plan for the simulated car: that takes a person who types a phrase in a terminal.
 
 ## Reading is not the same as doing nothing
 
-Every read puts a request on the car's network. To read a module, Argamak may open an extended diagnostic session.
-It never does that on the brakes, the airbag or the steering: if one of them refuses, the refusal is the result.
-`full-read` asks for much more than the other commands, but only for what the car lists itself and for the modules you
-name. Use it after a first reading with the other commands went well. A
-control unit with a fault or unusual firmware can react to a request that is harmless elsewhere.
+Every read puts a request on the car's network. `full-read` asks for much more than the other commands, but only for
+what the car lists itself and for the modules you name. Use it after a first reading with the other commands went
+well. A control unit with a fault or unusual firmware can react to a request that is harmless elsewhere.
+
+**Brakes, airbag, steering and driver assistance** give their fault codes when you name one, and nothing else. In rare
+cases reading alone has upset such a unit. So one command asks for its list twice at most, two seconds apart. The second
+time comes only when the first brought a list, or the clear beginning of one, and never after a refusal. Argamak says so
+before it connects. If the two readings differ in codes that are active or stored, it shows the codes of both and says that
+the list is not known. Codes in any other state are left out, and a note counts them. Do not repeat the command to find
+out: ask a workshop.
+
+**The standard lists go to the whole car.** `dtc` without a module, `report` and `full-read` ask everybody for the stored,
+the pending and the permanent codes, each two or three times. A unit of brakes, airbag, steering or driver assistance that
+answers such questions is then asked as often, and Argamak cannot leave it out. Live values are a question to the whole car
+too.
+
+### The special session
+
+A control unit is normally in its default session. Some give a part of their data only in another one, which Argamak
+calls the special session (the extended diagnostic session, request `10 03`).
+
+- **It is never opened by itself.** What a unit refuses is "not read", and where the session may help the reason names
+  the option: `--special-session bsi`, for this one unit and this one command. An assistant over MCP is told to ask
+  you first, each time.
+- **It changes no setting.** But the unit may behave differently while it is open, so keep the car parked with the
+  engine off.
+- **It ends by itself.** Argamak closes it when it is done. If the connection breaks before that, the unit goes back
+  about five seconds after the last request. If the unit gives no clear answer when the session is opened or closed, nothing
+  more is sent on that connection, and the result says that it is not certain.
+- **Never for a unit of brakes, airbag, steering or driver assistance.** The option is an error there.
+
+If the car is not yours, ask its owner before you allow it.
 
 ## Cars where even reading is risky
 
@@ -77,15 +104,30 @@ workshop, and tell them what you ran.
 
 - Module addresses and identification rules come from public projects and are unverified here.
 - A value or a code can be wrong. Cheap adapters can lose or change characters, and not every damaged reply can be
-  recognised. Read twice, and check anything that matters with a second tool.
-- A control unit that stays silent may be missing from a result. "No codes" is not "no faults".
+  recognised. Check anything that matters with a second tool.
+- Two readings of a list that agree rule out chance, not an error that comes the same way twice. How often such an error
+  does harm, as far as it was measured, is in [DESIGN.md](DESIGN.md#what-this-cannot-see).
+- "Seen, though not in two readings" means that a code is not certain. It can be real: some codes come and go.
+  The list is then not known, whatever else is in it.
+- A control unit that stays silent all the time is missing from a result, and nobody notices unless it is the engine unit.
+  "No codes" is not "no faults".
 - Codes are shown without their meaning. A person or an assistant who explains one can be wrong.
-- Hiding of the VIN and other identity data works by rules and can miss something. Read before you share.
-- The file of `full-read` hides nothing: it holds the VIN, serial numbers and settings. Do not share it. `report` and
-  `--record` are for that.
 - A settings backup is a record of what was read. Argamak cannot restore it to a car.
-- A frame that lost a character is refused where the standard asks for full frames. Units outside standard OBD may cut
-  their frames short, and there a lost character can give a wrong value.
+- Many units cut a frame short where its message ends, and then a frame that lost characters can look whole. Such a
+  value is asked for again until it is proven or comes twice in a row. The same loss twice can still give a wrong one.
+
+## What is hidden
+
+Hiding works by rules and can miss something. Read before you share.
+
+| Output | What is hidden |
+|---|---|
+| `identify`, `zones`, MCP | the whole VIN, serial numbers, and every value that may be one or may hold a name or a text. `--show-identity` shows it for `identify` and `zones`; MCP cannot |
+| `backup` | the same data is not saved. Settings are in the file |
+| `report` | no fault code, no live value and no bytes of a unit are in it. In what you type yourself only a VIN is looked for |
+| `--record` | the VIN, serial numbers, settings, and every reply with three capital letters or digits in a row. So a part number, a code or a live value can be missing too |
+| the file of `full-read` | nothing: it holds the VIN, serial numbers and settings. Do not share it |
+| snapshots and the journal in `~/.argamak` | nothing. Do not share them |
 
 ## If changing a real car is ever opened
 

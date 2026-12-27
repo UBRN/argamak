@@ -2,7 +2,7 @@
 
 use super::args::{Cli, Command, Headunit};
 use super::terminal::aside;
-use super::{Start, change_text, changing, headunit_text, mcp, text};
+use super::{Start, change_text, changing, headunit_text, mcp, safety_units, text};
 use crate::car::{Config, Recording};
 use crate::common::{clean, new_private_file, write_again};
 use crate::knowledge;
@@ -10,10 +10,12 @@ use crate::link::{Target, Transport};
 use crate::read;
 use clap::Parser;
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::slice;
 
 fn target(cli: &Cli) -> Target {
     match (&cli.port, &cli.ble) {
@@ -47,6 +49,37 @@ fn reads_a_car(command: &Command) -> bool {
             | Command::Report { .. }
             | Command::FullRead { .. }
     )
+}
+
+/// The units that a command reads by their names.
+fn units_read(command: &Command) -> &[String] {
+    match command {
+        Command::Identify { module, .. }
+        | Command::Zones { module, .. }
+        | Command::Backup { module, .. }
+        | Command::Dtc {
+            module: Some(module),
+        } => slice::from_ref(module),
+        Command::Report { module, .. } | Command::FullRead { module, .. } => module,
+        _ => &[],
+    }
+}
+
+/// Takes over which units may be asked in their extended session. Each has to be one that this command
+/// reads: a yes for another unit is a mistake that a person has to see.
+fn allow_special_sessions(cli: &Cli, config: &mut Config) -> Result<(), String> {
+    for unit in &cli.special_session {
+        let failed = |reason: String| format!("--special-session: {reason}");
+        config.allow_special_session(unit).map_err(failed)?;
+        let read = units_read(&cli.command);
+        if !read.iter().any(|name| name.eq_ignore_ascii_case(unit)) {
+            return Err(failed(format!(
+                "this command does not read {unit} as a unit of its own. The option is for identify, \
+                 zones, backup, dtc --module, report and full-read, and names a unit that they read"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The way to the chosen adapter, and the recording of what goes over it when one was asked for.
@@ -99,12 +132,14 @@ fn run(cli: Cli) -> Result<bool, String> {
                 .into(),
         );
     }
-    let config = Config {
+    let mut config = Config {
         target: target(&cli),
         profile: knowledge::load(&cli.profile)?,
         zones_dir: cli.zones_dir.clone(),
         definitions: cli.definitions.clone(),
+        special_session: BTreeSet::new(),
     };
+    allow_special_sessions(&cli, &mut config)?;
     let mut links = Links {
         config: config.clone(),
         record: cli.record.clone(),
@@ -130,6 +165,7 @@ fn perform(cli: Cli, config: Config, links: &mut Links) -> Result<bool, String> 
         } => {
             // Check the arguments before anything is opened.
             read::plan_faults(&config, &module)?;
+            safety_units::announce(&config, std::slice::from_ref(&module));
             let faults = read::module_faults(&config, links.open()?, &module)?;
             print(json, &faults, text::module_faults)
         }
@@ -209,6 +245,7 @@ fn perform(cli: Cli, config: Config, links: &mut Links) -> Result<bool, String> 
             module,
         } => {
             let about = read::About { car, year, adapter };
+            safety_units::announce(&config, &module);
             // The report leaves out why the adapter could not be opened again; the person sees it.
             let mut opened = false;
             let mut open = || {
@@ -242,6 +279,7 @@ fn keep_everything(
         config.profile.module(name)?;
     }
     new_private_file(path, "full reading")?;
+    safety_units::announce(config, modules);
     let mut keep = |full: &read::FullRead| {
         let text = serde_json::to_string_pretty(full).map_err(|e| e.to_string())? + "\n";
         write_again(path, &text).map_err(|e| {

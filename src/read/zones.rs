@@ -1,10 +1,10 @@
 //! The settings of one module as they are now: raw bytes, and decoded where definitions fit.
 
 use super::choice::{Definitions, ZonePlan};
-use crate::car::{Config, Raw};
-use crate::common::{Source, ZoneId, hex};
-use crate::knowledge::Module;
+use crate::car::{Config, Memory, Raw, Stray, taken_back};
+use crate::common::{Source, ZoneId, hex, parse_zone_id};
 use crate::knowledge::definitions::{self, Decoded, Zone};
+use crate::knowledge::{Module, VARIANT_IDENTIFIER};
 use crate::link::Transport;
 use serde::Serialize;
 
@@ -81,13 +81,85 @@ fn present(module: &Module, zone: &Zone, raw: Raw, show_identity: bool) -> ZoneR
     reading
 }
 
+/// Takes back what kind of module it is when the module said that once more later. Then nobody knows which
+/// definitions fit. Gives the reason for everything that hangs on it; a choice of the person stands.
+pub(super) fn kind_in_doubt(
+    definitions: &mut Definitions,
+    notes: &mut Vec<String>,
+    strays: &[Stray],
+    module: &Module,
+) -> Option<String> {
+    if definitions.chosen_by == "profile" {
+        return None;
+    }
+    let unread = taken_back(strays, module, VARIANT_IDENTIFIER)?;
+    let why = format!(
+        "what kind of module it is (F080) is not known: {}",
+        unread.reason
+    );
+    let by_person = definitions.chosen_by == "person";
+    let warning = match by_person {
+        true => format!("WARNING: {why}"),
+        false => format!(
+            "WARNING: {why}. Which zones were read and their names are from {}, and may be wrong",
+            definitions.file
+        ),
+    };
+    // A longer command looks more than once.
+    if !notes.contains(&warning) {
+        notes.push(warning);
+    }
+    (!by_person).then(|| {
+        definitions.variant = None;
+        why
+    })
+}
+
+impl Zones {
+    /// Takes back what the module answered once more when the question was over, also in a later part of the
+    /// command.
+    pub(super) fn take_back(&mut self, strays: &[Stray], module: &Module) {
+        for reading in &mut self.zones {
+            let did = parse_zone_id(&reading.zone);
+            if let Some(unread) = did.and_then(|did| taken_back(strays, module, did)) {
+                (reading.ok, reading.masked) = (false, false);
+                (reading.raw, reading.fields) = (None, Vec::new());
+                reading.reason = Some(unread.reason);
+            }
+        }
+        let doubt = kind_in_doubt(&mut self.definitions, &mut self.notes, strays, module);
+        if let Some(why) = doubt {
+            for reading in self.zones.iter_mut().filter(|reading| reading.ok) {
+                // The bytes are what the module said, whatever they mean.
+                reading.ok = false;
+                reading.fields.clear();
+                if !reading.masked {
+                    reading.reason = Some(format!("not decoded: {why}"));
+                }
+            }
+        }
+        self.complete &= self.zones.iter().all(|zone| zone.ok);
+    }
+}
+
 pub fn read_zones(
     config: &Config,
     transport: Box<dyn Transport>,
     plan: ZonePlan,
     show_identity: bool,
 ) -> Result<Zones, String> {
-    let mut opened = plan.open(config, transport)?;
+    read_zones_in(config, transport, plan, show_identity, &Memory::default())
+}
+
+/// The same as one step of a longer command.
+pub(super) fn read_zones_in(
+    config: &Config,
+    transport: Box<dyn Transport>,
+    plan: ZonePlan,
+    show_identity: bool,
+    memory: &Memory,
+) -> Result<Zones, String> {
+    let mut opened = plan.open(config, transport, memory)?;
     let mut zones: Vec<ZoneReading> = Vec::new();
     let mut characters = 0_usize;
     let mut rest = None;
@@ -115,34 +187,27 @@ pub fn read_zones(
         }
         zones.push(reading);
     }
-    let mut closed = opened.session.close()?;
-    let decoded = zones
-        .iter()
-        .flat_map(|z| &z.fields)
-        .any(|f| f.decoded.is_some());
-    closed
-        .notes
-        .extend(config.profile.unverified_note().filter(|_| decoded));
-    let next_zone = rest.map(|(did, reason)| {
-        let next = format!("{did:04X}");
-        closed.notes.push(format!(
-            "{reason}: the rest, from zone {next}, was not read"
-        ));
-        next
-    });
-    Ok(Zones {
+    let closed = opened.session.close()?;
+    let mut found = Zones {
         source: closed.source,
         profile: config.profile.id.clone(),
         module: opened.module.name.clone(),
         definitions: opened.definitions,
-        session: if closed.extended {
-            "extended"
-        } else {
-            "default"
-        },
-        complete: closed.cleanup.is_none() && next_zone.is_none() && zones.iter().all(|z| z.ok),
+        session: closed.session(),
+        complete: closed.cleanup.is_none() && rest.is_none(),
         zones,
-        next_zone,
+        next_zone: rest.map(|(did, _)| format!("{did:04X}")),
         notes: closed.notes,
-    })
+    };
+    found.take_back(&closed.strays, opened.module);
+    let mut fields = found.zones.iter().flat_map(|zone| &zone.fields);
+    let decoded = fields.any(|field| field.decoded.is_some());
+    let unverified = config.profile.unverified_note();
+    found.notes.extend(unverified.filter(|_| decoded));
+    if let Some((did, reason)) = rest {
+        found.notes.push(format!(
+            "{reason}: the rest, from zone {did:04X}, was not read"
+        ));
+    }
+    Ok(found)
 }

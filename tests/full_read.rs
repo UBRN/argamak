@@ -519,7 +519,7 @@ fn only_named_modules_are_asked_and_a_safety_module_stays_in_its_session() {
     assert_eq!(asked, ["752", "6AD"]);
     let of_brakes = sent.iter().skip_while(|line| !line.ends_with("ATSH 6AD"));
     let of_brakes: Vec<&String> = of_brakes.filter(|line| !line.contains(" AT")).collect();
-    assert_eq!(of_brakes, ["1 190209"]);
+    assert_eq!(of_brakes, ["1 190209", "1 190209"]);
 }
 
 /// A refusal can open the extended session, so what every unit has is asked for before that.

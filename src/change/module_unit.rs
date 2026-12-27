@@ -1,14 +1,15 @@
 //! A control unit behind an adapter, as the engine needs it. Every doubt about a reply is a lost
-//! connection here: the engine then stops, and says what is known.
+//! connection here: the engine then stops, and says what is known. Only the list of fault codes comes
+//! with its doubt, because the codes in it count all the same.
 
-use super::{Conditions, LinkLost, Unit, WritableUnit, WriteAnswer};
+use super::{Conditions, FaultList, LinkLost, Unit, WritableUnit, WriteAnswer};
 use crate::car::{
-    ChangeRequest, Closed, Config, ElmError, FAULT_MASK, Request, Session, decode_module_codes,
+    ChangeRequest, Closed, Config, ElmError, Memory, ModuleCode, Session, Unread, module_list,
 };
 use crate::common::ZoneId;
 use crate::knowledge::{Module, SERIAL_NUMBER, VARIANT_IDENTIFIER, Variant};
 use crate::link::ChangeTransport;
-use crate::store::{FaultCode, FaultRead, UnitId, ZoneRead};
+use crate::store::{FaultCode, UnitId, ZoneRead};
 use std::collections::BTreeMap;
 
 /// Refusals that say "not now". They do not tell whether the unit has the zone.
@@ -27,6 +28,44 @@ pub(super) struct ModuleUnit<'a> {
     coding_key: u16,
     /// Every zone that is read before and after a change.
     pub zones: Vec<ZoneId>,
+    memory: Memory,
+    /// The list of fault codes as it was read last.
+    codes: Readings,
+}
+
+/// What came each time one list was read.
+pub(super) type Readings = Vec<Result<Vec<u8>, Unread>>;
+
+/// What a unit has said about its fault codes by now. `None` when it was not asked and said nothing.
+pub(super) fn codes_by_now(
+    readings: &Readings,
+    memory: &Memory,
+    module: &Module,
+) -> Option<FaultList> {
+    let list = module_list(readings, &memory.heard().strays, module.rx);
+    if readings.is_empty() && list.judged.seen_once.is_empty() {
+        return None;
+    }
+    let lost = match list.failed {
+        // It does not give its list. That is an answer, and no reason to doubt the connection.
+        Some(Unread {
+            error: Some(ElmError::Negative(code)),
+            ..
+        }) if !NOT_NOW.contains(&code) => None,
+        Some(unread) => Some(LinkLost(format!("fault codes: {}", unread.reason))),
+        None => None,
+    };
+    let bytes = |codes: Vec<ModuleCode>| codes.iter().map(|c| FaultCode(c.bytes)).collect();
+    let unasked = || "nobody had asked for it".to_owned();
+    Some(FaultList {
+        codes: bytes(list.judged.codes),
+        seen_once: bytes(list.judged.seen_once),
+        doubt: list
+            .judged
+            .reason
+            .or_else(|| readings.is_empty().then(unasked)),
+        lost,
+    })
 }
 
 impl<'a> ModuleUnit<'a> {
@@ -35,8 +74,9 @@ impl<'a> ModuleUnit<'a> {
         config: &'a Config,
         link: Box<dyn ChangeTransport>,
         module: &'a Module,
+        memory: &Memory,
     ) -> Result<ModuleUnit<'a>, String> {
-        let mut session = Session::open(config, link, module)?;
+        let mut session = Session::open_in(config, link, module, memory)?;
         let shown = session.read(VARIANT_IDENTIFIER);
         let variant = match &shown.data {
             Ok(data) => module.variant_of(data).ok_or_else(|| {
@@ -61,12 +101,15 @@ impl<'a> ModuleUnit<'a> {
             variant,
             coding_key,
             zones: Vec::new(),
+            memory: memory.clone(),
+            codes: Vec::new(),
         })
     }
 
-    /// Puts the unit back into its default session.
-    pub fn close(self) -> Result<Closed, String> {
-        self.session.close()
+    /// Puts the unit back into its default session. Gives its list of codes as well, because more of it can
+    /// come with that.
+    pub fn close(self) -> (Closed, Readings) {
+        (self.session.leave(), self.codes)
     }
 
     fn engine_value(&mut self, pid: u8) -> Result<Option<Vec<u8>>, LinkLost> {
@@ -130,26 +173,17 @@ impl Unit for ModuleUnit<'_> {
         }
     }
 
-    fn faults(&mut self) -> Result<FaultRead, LinkLost> {
-        let message = match self.session.request(&Request::module_codes()).1 {
-            Ok(message) => message,
-            Err(unread) => {
-                return match unread.error {
-                    Some(ElmError::Negative(code)) if !NOT_NOW.contains(&code) => {
-                        Ok(FaultRead::NotAvailable)
-                    }
-                    _ => Err(LinkLost(format!("fault codes: {}", unread.reason))),
-                };
-            }
-        };
-        let (reported, codes) = decode_module_codes(&message).map_err(lost)?;
-        if reported & FAULT_MASK != FAULT_MASK {
-            return Ok(FaultRead::NotAvailable);
-        }
-        let there = codes.iter().filter(|code| code.active || code.stored);
-        Ok(FaultRead::Codes(
-            there.map(|c| FaultCode(c.bytes)).collect(),
-        ))
+    fn faults(&mut self) -> FaultList {
+        self.codes = self.session.read_codes();
+        self.session.listen();
+        let list = codes_by_now(&self.codes, &self.memory, self.module);
+        let mut list = list.unwrap_or_default();
+        let lost = self.session.lost();
+        list.lost = list.lost.or_else(|| {
+            let reason = format!("fault codes: {}", lost?);
+            Some(LinkLost(reason))
+        });
+        list
     }
 
     fn conditions(&mut self) -> Result<Conditions, LinkLost> {

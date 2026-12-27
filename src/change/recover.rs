@@ -1,8 +1,10 @@
 //! Settles a change that was left open: by reading the unit, or, when that can prove nothing any more, by a person's word.
 
-use super::apply::{compare_rest, read_back, record};
+use super::apply::{compare_faults, compare_rest, read_back, record};
 use super::snapshot::{identify, load, same_unit};
-use super::{Context, Failure, Holds, Outcome, Refusal, Rules, Sent, Unit, Vault, VaultError};
+use super::{
+    Context, Failure, FaultList, Holds, Outcome, Refusal, Rules, Sent, Unit, Vault, VaultError,
+};
 use crate::common::ZoneId;
 use crate::store::ChangeState;
 use std::collections::BTreeSet;
@@ -38,7 +40,11 @@ pub fn recover(
     identify(unit, rules)
         .and_then(|id| same_unit(&open.unit, &id))
         .map_err(unsettled)?;
-    let mut outcome = Outcome::new(&open, Sent::Earlier);
+    let faults = match &before {
+        Ok(before) => FaultList::from_snapshot(&before.faults),
+        Err(_) => FaultList::default(),
+    };
+    let mut outcome = Outcome::new(&open, Sent::Earlier, faults);
     let read = read_back(unit, &open, &mut outcome);
     let read = match &before {
         Ok(before) => {
@@ -47,11 +53,17 @@ pub fn recover(
             let known = unit.zones();
             outcome.not_compared = known.iter().filter(|zone| !zones.contains(zone)).count();
             read.and_then(|()| compare_rest(unit, before, zones, rules, accepted, &mut outcome))
+                .and_then(|()| compare_faults(unit, &mut outcome))
         }
         Err(_) => read,
     };
     outcome.lost = read.err();
-    outcome.no_snapshot = before.err();
+    if let Err(error) = before {
+        outcome.faults_unknown = Some(format!(
+            "there is no list from before the change, because the store failed: {error}"
+        ));
+        outcome.no_snapshot = Some(error);
+    }
     let settled = [ChangeState::Verified, ChangeState::NotChanged];
     record(vault, outcome, &settled).map(Some)
 }

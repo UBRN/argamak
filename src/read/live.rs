@@ -1,8 +1,11 @@
 //! Live values, sampled several times.
 
 use super::Stop;
-use super::standard::{ENGINE_SILENT, Obd};
-use crate::car::{self, Config, ENGINE, ElmError, GIVE_UP_AFTER, Request, SENSORS, Sensor, start};
+use super::standard::{ENGINE_SILENT, Obd, listed_again};
+use crate::car::{
+    self, Config, ENGINE, ElmError, GIVE_UP_AFTER, Memory, Request, SENSORS, Sensor, Stray,
+    answered_again, start_in,
+};
 use crate::common::Source;
 use crate::knowledge::CanId;
 use crate::link::Transport;
@@ -175,6 +178,27 @@ impl Sampling {
         Some(true)
     }
 
+    /// Drops the numbers of a unit that answered once more when the question was over: nobody knows which
+    /// of its answers is right. That goes for the value, for its scale, and for the lists that say whether
+    /// the unit has such a value or such a scale at all. `there` are the units that answer.
+    fn take_back(&mut self, strays: &[Stray], there: &BTreeSet<CanId>) {
+        let again = |pid: u8, id: CanId| answered_again(strays, &Request::current_data(pid), id);
+        let listed = |pid: u8, id: CanId| listed_again(strays, Request::current_data, id, pid);
+        let why = || ElmError::Contradicted.to_string();
+        if self.state == "unsupported" && there.iter().any(|id| listed(self.sensor.pid, *id)) {
+            self.state = "error";
+            self.reason = Some(format!("cannot tell whether it is supported: {}", why()));
+        }
+        let scale = self.sensor.range_parameter().map(|(pid, ..)| pid);
+        for &id in &self.units {
+            let scaled = scale.is_some_and(|pid| again(pid, id) || listed(pid, id));
+            if (again(self.sensor.pid, id) || scaled) && self.values.remove(&id).is_some() {
+                self.errors.insert(id, why());
+                self.ended = Some(why());
+            }
+        }
+    }
+
     /// The numbers of one unit only: the engine unit's if it gave any.
     fn finish(mut self, samples: u32, notes: &mut Vec<String>) -> Reading {
         let chosen = match self.values.contains_key(&ENGINE) {
@@ -292,8 +316,32 @@ pub fn live_until(
     samples: u32,
     stop: Option<Stop>,
 ) -> Result<Live, String> {
+    let memory = Memory::default();
+    let sampled = sample(config, transport, names, samples, stop, &memory)?;
+    Ok(sampled.judged())
+}
+
+/// What was sampled. As with the fault codes, what it is worth depends on everything the command hears.
+pub(super) struct Sampled {
+    source: Source,
+    profile: String,
+    samples: u32,
+    sampling: Vec<Sampling>,
+    notes: Vec<String>,
+    memory: Memory,
+}
+
+/// Samples as one step of a longer command, which judges it at its end.
+pub(super) fn sample(
+    config: &Config,
+    transport: Box<dyn Transport>,
+    names: &[String],
+    samples: u32,
+    stop: Option<Stop>,
+    memory: &Memory,
+) -> Result<Sampled, String> {
     let sensors = plan_live(names, samples)?;
-    let (elm, _) = start(transport)?;
+    let (elm, _) = start_in(transport, memory)?;
     let source = elm.source();
     let mut obd = Obd::connect(config, elm)?;
     let mut sampling: Vec<Sampling> = sensors
@@ -301,6 +349,7 @@ pub fn live_until(
         .map(|sensor| Sampling::prepare(&mut obd, sensor))
         .collect();
     let ended = take_samples(config, &mut obd, &mut sampling, samples, stop.as_ref());
+    obd.elm.end();
     let mut notes = config.notes(source);
     if obd.engine_is_silent() {
         notes.push(ENGINE_SILENT.into());
@@ -313,15 +362,30 @@ pub fn live_until(
             one.ended = Some(reason.clone());
         }
     }
-    let readings = sampling
-        .into_iter()
-        .map(|one| one.finish(samples, &mut notes))
-        .collect();
-    Ok(Live {
+    Ok(Sampled {
         source,
         profile: config.profile.id.clone(),
         samples,
-        readings,
+        sampling,
         notes,
+        memory: memory.clone(),
     })
+}
+
+impl Sampled {
+    pub fn judged(mut self) -> Live {
+        let heard = self.memory.heard();
+        let finish = |mut one: Sampling| {
+            one.take_back(&heard.strays, &heard.units);
+            one.finish(self.samples, &mut self.notes)
+        };
+        let readings = self.sampling.into_iter().map(finish).collect();
+        Live {
+            source: self.source,
+            profile: self.profile,
+            samples: self.samples,
+            readings,
+            notes: self.notes,
+        }
+    }
 }

@@ -28,6 +28,15 @@ const DOCUMENTS: [&str; 12] = [
     ".github/ISSUE_TEMPLATE/car-test-report.yml",
 ];
 
+/// The name under which a heading can be linked to, as GitHub makes it.
+fn anchor(heading: &str) -> String {
+    let kept = heading.trim().to_lowercase();
+    let kept = kept
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " -_".contains(*c));
+    kept.collect::<String>().replace(' ', "-")
+}
+
 #[test]
 fn links_inside_the_repository_lead_somewhere() {
     for name in DOCUMENTS.iter().filter(|name| name.ends_with(".md")) {
@@ -35,11 +44,21 @@ fn links_inside_the_repository_lead_somewhere() {
         let folder = root().join(name).parent().unwrap().to_path_buf();
         for link in text.split("](").skip(1) {
             let link = link.split(')').next().unwrap();
-            if link.starts_with("http") || link.starts_with('#') {
+            if link.starts_with("http") {
                 continue;
             }
-            let file: PathBuf = folder.join(link.split('#').next().unwrap());
+            let (file, part) = link.split_once('#').unwrap_or((link, ""));
+            let file: PathBuf = match file {
+                "" => root().join(name),
+                _ => folder.join(file),
+            };
             assert!(file.exists(), "{name}: {link}");
+            if !part.is_empty() {
+                let text = std::fs::read_to_string(&file).unwrap();
+                let headings = text.lines().filter_map(|line| line.strip_prefix('#'));
+                let mut anchors = headings.map(|line| anchor(line.trim_start_matches('#')));
+                assert!(anchors.any(|one| one == part), "{name}: {link}");
+            }
         }
     }
 }

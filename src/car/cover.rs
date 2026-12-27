@@ -4,8 +4,9 @@
 //! could be a byte is written as "xx".
 
 use super::frames::{frame, sender, unprefixed};
+use super::reply::is_filler;
 use crate::common::ZoneId;
-use crate::knowledge::definitions::{data_looks_like_identity, is_identification};
+use crate::knowledge::definitions::is_identification;
 use crate::knowledge::{CanId, Profile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::repeat_n;
@@ -27,8 +28,9 @@ struct Asked {
     open: bool,
 }
 
-/// What units fill unused bytes with. Anything else behind a message may be a rest of another one.
-const FILLER: [u8; 5] = [0x00, 0x55, 0xAA, 0xCC, 0xFF];
+/// So many characters in a row may be a piece of a vehicle number. Part numbers that look like that are
+/// left out too: the end of a number that came late can stand behind anything.
+const PIECE: usize = 3;
 
 impl Cover {
     pub fn new(profile: &Profile) -> Cover {
@@ -87,11 +89,8 @@ impl Cover {
     pub fn reply(&self, sent: &str, lines: &[&[u8]]) -> Vec<String> {
         let mut asked = self.asked(sent);
         let (covered, seen) = self.lines(sent, &asked, lines);
-        // A vehicle number is noticed whatever it came as an answer to.
-        if !seen
-            .values()
-            .any(|content| data_looks_like_identity(content))
-        {
+        // A vehicle number is noticed whatever it came as an answer to, and however little of it.
+        if !seen.values().any(|content| may_be_of_a_number(content)) {
             return covered;
         }
         asked.open = false;
@@ -106,8 +105,7 @@ impl Cover {
         lines: &[&[u8]],
     ) -> (Vec<String>, BTreeMap<CanId, Vec<u8>>) {
         let mut seen: BTreeMap<CanId, Vec<u8>> = BTreeMap::new();
-        // How many more bytes of a long reply that may be seen each unit has to send.
-        let mut due: BTreeMap<CanId, usize> = BTreeMap::new();
+        let mut due: BTreeMap<CanId, Due> = BTreeMap::new();
         let mut covered = Vec::new();
         for line in lines {
             let text = String::from_utf8_lossy(line);
@@ -116,10 +114,14 @@ impl Cover {
                 rest => match frame(rest.trim_end_matches('>'), self.extended) {
                     Ok((id, bytes)) => {
                         let visible = visible(asked, &bytes, due.entry(id).or_default());
-                        // Without the numbers and lengths, which would stand between the parts.
-                        let long = bytes.first().is_some_and(|b| b >> 4 == 1);
-                        let header = if long { 2 } else { 1 };
-                        let content = bytes.iter().zip(&visible).skip(header);
+                        // Without the numbers and lengths, which would stand between the parts, and without
+                        // what repeats the request.
+                        let own = match bytes.first().map(|first| first >> 4) {
+                            Some(0) => asked.begin.len().saturating_add(1),
+                            Some(1) => asked.begin.len().saturating_add(2),
+                            _ => 1,
+                        };
+                        let content = bytes.iter().zip(&visible).skip(own);
                         let content = content.filter(|(_, visible)| **visible);
                         let of_unit = seen.entry(id).or_default();
                         of_unit.extend(content.map(|(byte, _)| *byte));
@@ -143,13 +145,22 @@ impl Cover {
     }
 }
 
-fn is_filler(bytes: Option<&[u8]>) -> bool {
-    let mut bytes = bytes.unwrap_or_default().iter();
-    bytes.all(|byte| FILLER.contains(byte))
+/// What a unit still has to send of a long reply that may be seen.
+#[derive(Default)]
+struct Due {
+    bytes: usize,
+    /// The number of the next part.
+    part: usize,
+}
+
+/// Whether something in these bytes can be a piece of a vehicle number: capital letters and digits.
+fn may_be_of_a_number(bytes: &[u8]) -> bool {
+    let mut runs = bytes.split(|b| !(b.is_ascii_uppercase() || b.is_ascii_digit()));
+    runs.any(|run| run.len() >= PIECE)
 }
 
 /// Which bytes of one frame may be seen.
-fn visible(asked: &Asked, bytes: &[u8], due: &mut usize) -> Vec<bool> {
+fn visible(asked: &Asked, bytes: &[u8], due: &mut Due) -> Vec<bool> {
     let first = bytes.first().copied().unwrap_or_default();
     let low = usize::from(first & 0x0F);
     let (header, length) = match (first >> 4, bytes.get(1)) {
@@ -158,15 +169,20 @@ fn visible(asked: &Asked, bytes: &[u8], due: &mut usize) -> Vec<bool> {
         (2, _) => {
             // The number of the part. Its content belongs to a first part that could be seen.
             let content = bytes.get(1..).unwrap_or_default();
-            let used = content.len().min(*due);
-            *due = due.saturating_sub(used);
-            let clean = used > 0 && is_filler(content.get(used..));
+            // After a gap it may be the end of another reply.
+            if low != due.part {
+                due.bytes = 0;
+            }
+            let used = content.len().min(due.bytes);
+            due.bytes = due.bytes.saturating_sub(used);
+            due.part = (low + 1) % 16;
+            let clean = used > 0 && content.get(used..).is_none_or(is_filler);
             let content = (0..content.len()).map(|at| at < used || clean);
             return std::iter::once(true).chain(content).collect();
         }
         _ => return vec![false; bytes.len()],
     };
-    *due = 0;
+    *due = Due::default();
     let message = bytes.get(header..).unwrap_or_default();
     let refused = |service: &u8| {
         let service = service.wrapping_sub(0x40);
@@ -176,9 +192,12 @@ fn visible(asked: &Asked, bytes: &[u8], due: &mut usize) -> Vec<bool> {
     let belongs = !asked.begin.is_empty() && message.starts_with(&asked.begin);
     let open = refused || (belongs && asked.open);
     if open && header == 2 {
-        *due = length.saturating_sub(message.len());
+        *due = Due {
+            bytes: length.saturating_sub(message.len()),
+            part: 1,
+        };
     }
-    let clean = is_filler(message.get(length..));
+    let clean = message.get(length..).is_none_or(is_filler);
     let mut same = true;
     let content = message.iter().enumerate().map(|(at, byte)| {
         same = same && asked.begin.get(at) == Some(byte);

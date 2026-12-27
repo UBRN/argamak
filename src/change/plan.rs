@@ -2,7 +2,7 @@
 //! All of them, and the check of a plan before it is applied, go through `build`.
 
 use super::snapshot::{Difference, bytes, compare, identify, keep, load, take};
-use super::{Context, PLAN_SECONDS, Refusal, Rules, Unit, Vault, WHOLE_ZONE};
+use super::{Context, FaultList, PLAN_SECONDS, Refusal, Rules, Unit, Vault, WHOLE_ZONE};
 use crate::common::{ZoneId, hex};
 use crate::knowledge::Field;
 use crate::store::{Plan, Snapshot};
@@ -22,6 +22,8 @@ pub struct Restore {
     pub from: String,
     pub plans: Vec<Plan>,
     pub not_planned: Vec<(ZoneId, Refusal)>,
+    /// The fault codes as they were then. Each step reads them anew.
+    pub faults: FaultList,
 }
 
 /// What a person must type to apply this plan: the zone and the new value. Without spaces at the end, which a person
@@ -52,7 +54,8 @@ pub fn plan(
     }
     check_zone(rules, change.zone)?;
     let id = identify(unit, rules)?;
-    let now = take(unit, id, rules, context)?;
+    // The caller tells what is wrong with the list of fault codes: more of it can come until the unit is closed.
+    let (now, _) = take(unit, id, rules, context)?;
     // Checked before it is saved: the first snapshot of a unit becomes the original, which must hold this zone.
     bytes(&now, change.zone)?;
     keep(vault, &context.snapshot_name, &now)?;
@@ -72,7 +75,7 @@ pub fn undo(
         .last_verified(&id, context.simulated)?
         .ok_or(Refusal::NothingToUndo)?;
     load(vault, &last.snapshot, &id, context.simulated)?;
-    let now = take(unit, id, rules, context)?;
+    let (now, _) = take(unit, id, rules, context)?;
     if bytes(&now, last.zone)? != last.new {
         return Err(Refusal::ChangedSince(last.zone));
     }
@@ -113,13 +116,14 @@ pub fn restore_plans(
             .ok_or(Refusal::NoOriginal)?,
     };
     let source = load(vault, &from, &id, context.simulated)?;
-    let now = take(unit, id, rules, context)?;
+    let (now, faults) = take(unit, id, rules, context)?;
     keep(vault, &context.snapshot_name, &now)?;
 
     let mut restore = Restore {
         from,
         plans: vec![],
         not_planned: vec![],
+        faults,
     };
     let zones: BTreeSet<&ZoneId> = source.zones.keys().chain(now.zones.keys()).collect();
     for &zone in zones {

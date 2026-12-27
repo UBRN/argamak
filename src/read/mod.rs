@@ -25,7 +25,7 @@ pub use backup::{Written, save_backup};
 pub use choice::{Definitions, Limit, ZonePlan, plan_zones};
 #[cfg(not(target_family = "wasm"))]
 pub use diff::{Change, Diff, FieldChange, NotCompared, diff};
-pub use faults::{CodeList, Faults, faults};
+pub use faults::{CodeList, Faults, SEEN_ONCE, faults};
 pub use full::{FullRead, FullSummary, full_read};
 pub use identify::{Identified, Identifier, identify, plan_identify};
 pub use live::{Live, MAX_SAMPLES, Reading, live, live_until, plan_live, sensor_names};

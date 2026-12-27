@@ -1,10 +1,13 @@
 //! The standard part of a full reading: which parameters each unit lists, and the answer to each of
 //! them. A request that leaves the connection uncertain costs only its own answer: what comes after it
-//! goes over a new connection. An answer that came damaged is asked for once more.
+//! goes over a new connection.
 
 use super::super::report::Open;
 use super::super::standard::Obd;
-use crate::car::{Answers, Config, ENGINE, ElmError, GIVE_UP_AFTER, Request, bitmap_has, start};
+use crate::car::{
+    Answers, Config, ENGINE, ElmError, GIVE_UP_AFTER, Memory, Question, Request, bitmap_has,
+    start_in,
+};
 use crate::knowledge::CanId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +29,7 @@ pub enum Service {
 }
 
 impl Service {
-    fn request(self, id: u8) -> Request {
+    pub fn request(self, id: u8) -> Request {
         match self {
             Service::Live => Request::current_data(id),
             Service::FreezeFrame => Request::freeze_frame(id),
@@ -59,33 +62,11 @@ pub struct Listed {
 }
 
 /// One answer: the unit, what was asked, and the data or why there is none.
+#[derive(Clone)]
 pub struct Answer {
     pub unit: CanId,
     pub id: u8,
     pub data: Result<Vec<u8>, String>,
-}
-
-/// Why a request has no answers at all.
-struct Failed {
-    reason: String,
-    /// The answer came and was damaged on the way. The connection is not in doubt.
-    damaged: bool,
-}
-
-impl Failed {
-    fn new(reason: String) -> Failed {
-        Failed {
-            reason,
-            damaged: false,
-        }
-    }
-}
-
-fn is_damaged(error: &ElmError) -> bool {
-    matches!(
-        error,
-        ElmError::Truncated | ElmError::Garbled | ElmError::BufferFull
-    )
 }
 
 /// The better one of two answers of each unit.
@@ -112,10 +93,13 @@ pub struct Talk<'a> {
     /// Why the last connection was not made or did not last.
     cause: String,
     silent: u32,
+    memory: &'a Memory,
+    /// What the last question has used up. `None` when it was not even sent.
+    question: Option<Question>,
 }
 
 impl<'a> Talk<'a> {
-    pub fn new(config: &'a Config, open: Open<'a>) -> Talk<'a> {
+    pub fn new(config: &'a Config, open: Open<'a>, memory: &'a Memory) -> Talk<'a> {
         Talk {
             config,
             open,
@@ -125,6 +109,8 @@ impl<'a> Talk<'a> {
             unreachable: 0,
             cause: String::new(),
             silent: 0,
+            memory,
+            question: None,
         }
     }
 
@@ -134,7 +120,7 @@ impl<'a> Talk<'a> {
             (BROKEN.., _, _) | (_, CONNECTIONS.., _) => "lost the connection again and again",
             _ => {
                 let obd = (self.open)().and_then(|link| {
-                    let (elm, _) = start(link)?;
+                    let (elm, _) = start_in(link, self.memory)?;
                     Obd::connect(self.config, elm)
                 });
                 match &obd {
@@ -153,25 +139,39 @@ impl<'a> Talk<'a> {
         ))
     }
 
-    fn ask(&mut self, request: &Request) -> Result<Answers, Failed> {
+    fn ask(&mut self, request: &Request) -> Result<Answers, String> {
+        self.question = None;
+        self.go_on(request)
+    }
+
+    /// Asks within the last question, also over a new connection: its limit holds for all of it.
+    fn go_on(&mut self, request: &Request) -> Result<Answers, String> {
         if self.silent >= GIVE_UP_AFTER {
-            return Err(Failed::new(format!(
+            return Err(format!(
                 "not tried: {GIVE_UP_AFTER} requests in a row got no answer"
-            )));
+            ));
         }
         let mut obd = match self.obd.take() {
             Some(obd) => obd,
-            None => self.connect().map_err(Failed::new)?,
+            None => self.connect()?,
         };
         let source = obd.elm.source();
-        let answers = obd.elm.request(request);
+        let answers = match self.question {
+            None => Some(obd.elm.request(request)),
+            Some(question) => obd.elm.request_again(question, request),
+        };
+        let Some(answers) = answers else {
+            self.obd = Some(obd);
+            return Err("not asked again: the limit of one question is reached".into());
+        };
+        self.question = Some(obd.elm.question());
         if answers
             .as_ref()
             .is_ok_and(|all| all.values().any(Result::is_ok))
         {
             self.broken = 0;
         }
-        // One that is lost is dropped here, and nothing more is sent on it.
+        // Nothing more is sent on one that is lost. It goes here, and what it still says is kept.
         match obd.elm.lost() {
             Some(cause) => {
                 self.cause = cause.to_owned();
@@ -184,10 +184,7 @@ impl<'a> Talk<'a> {
             Err(ElmError::NoData) => self.silent.saturating_add(1),
             _ => 0,
         };
-        answers.map_err(|e| Failed {
-            damaged: is_damaged(&e),
-            reason: self.config.explain_later(source, &e),
-        })
+        answers.map_err(|e| self.config.explain_later(source, &e))
     }
 
     /// A list, asked for once more when a unit of `asked` gave none, or any unit a damaged one: everything
@@ -199,12 +196,12 @@ impl<'a> Talk<'a> {
             asked.iter().all(|unit| answers.contains_key(unit)) && answers.values().all(is_answer)
         });
         if settled {
-            return first.map_err(|failed| failed.reason);
+            return first;
         }
-        match (first, self.ask(request)) {
+        match (first, self.go_on(request)) {
             (Ok(first), Ok(second)) => Ok(best(first, second)),
             (Ok(one), Err(_)) | (Err(_), Ok(one)) => Ok(one),
-            (Err(first), Err(_)) => Err(first.reason),
+            (Err(first), Err(_)) => Err(first),
         }
     }
 
@@ -214,6 +211,11 @@ impl<'a> Talk<'a> {
         let mut listed = Listed::default();
         // Without the engine unit it is not the whole car.
         let mut asked = BTreeSet::from([ENGINE]);
+        if let Service::Live = service {
+            // Every unit has answered this one before, at the start of a connection.
+            let units = self.memory.heard().units.into_iter();
+            asked.extend(units.filter(|unit| unit.is_obd_answer()));
+        }
         let mut answers = self.ask_list(&service.request(0), &asked)?;
         asked.extend(answers.keys());
         let mut base = 0_u8;
@@ -259,26 +261,6 @@ impl<'a> Talk<'a> {
         }
     }
 
-    /// A value, asked for once more when it came damaged. One that broke the connection is not.
-    fn ask_value(&mut self, request: &Request, units: &[CanId]) -> Result<Answers, String> {
-        let first = self.ask(request);
-        let damaged = match &first {
-            Err(failed) => failed.damaged,
-            Ok(answers) => {
-                let mut of_units = units.iter().filter_map(|unit| answers.get(unit));
-                of_units.any(|one| one.as_ref().is_err_and(is_damaged))
-            }
-        };
-        if !damaged || self.obd.is_none() {
-            return first.map_err(|failed| failed.reason);
-        }
-        match (first, self.ask(request)) {
-            (Ok(first), Ok(second)) => Ok(best(first, second)),
-            (Ok(one), Err(_)) | (Err(_), Ok(one)) => Ok(one),
-            (Err(first), Err(_)) => Err(first.reason),
-        }
-    }
-
     /// Asks for everything that was listed and is wanted. Only the units that listed it count.
     pub fn collect(
         &mut self,
@@ -294,7 +276,7 @@ impl<'a> Talk<'a> {
         }
         let mut found = Vec::new();
         for (id, units) in units {
-            let mut answers = self.ask_value(&service.request(id), &units);
+            let mut answers = self.ask(&service.request(id));
             for unit in units {
                 let data = match &mut answers {
                     Ok(answers) => {

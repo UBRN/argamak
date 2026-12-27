@@ -6,6 +6,7 @@ use super::workshop::{STARTED, Workshop, finished, outcome_word, text, with_note
 use super::{
     DISMISS_PHRASE, Failure, Refusal, Vault, close_unknown, needs_a_word, recover, recovery_phrase,
 };
+use crate::car::Memory;
 use crate::common::ZoneId;
 use crate::store::ChangeState;
 use std::collections::BTreeSet;
@@ -36,17 +37,17 @@ impl Workshop {
         }
         let unit = (open.unit.profile.as_str(), open.unit.module.as_str());
         let early = self.log("recover", &open, STARTED);
-        let worked = self.at_unit(unit, |bench| {
+        let worked = self.at_unit(unit, &Memory::default(), |bench| {
             let context = bench.context()?;
             let unit = &mut bench.unit;
-            Ok(recover(unit, bench.disk, &bench.rules, &context, accepted))
+            let settled = recover(unit, bench.disk, &bench.rules, &context, accepted);
+            Ok(settled.and_then(|open| open.ok_or(Failure::Unsettled(Refusal::NothingOpen))))
         });
-        let (settled, mut notes) = worked.map_err(|reason| {
+        let worked = worked.map_err(|reason| {
             let late = self.log("recover", &open, "not settled");
             with_notes(reason, [early.clone(), late].concat())
         })?;
-        let settled =
-            settled.and_then(|outcome| outcome.ok_or(Failure::Unsettled(Refusal::NothingOpen)));
+        let (settled, mut notes) = worked.with_codes_told();
         notes.extend(early);
         notes.extend(self.log("recover", &open, outcome_word(&settled)));
         self.looked = match &settled {
@@ -60,6 +61,7 @@ impl Workshop {
             zone: applied.zone,
             state: applied.state,
             text: applied.text,
+            codes: applied.codes,
             notes: applied.notes,
         })
     }
@@ -72,15 +74,18 @@ impl Workshop {
         }
     }
 
-    /// Closes such a change without proof, on the word of a person. Gives what else they have to know.
-    pub fn close_unknown(&mut self, typed: &str) -> Result<Vec<String>, String> {
+    /// Closes such a change without proof, on the word of a person. What `recover` found out about the fault
+    /// codes stays part of the result.
+    pub fn close_unknown(&mut self, typed: &str) -> Result<Recovered, String> {
         let open = self.disk.open_change().map_err(text)?;
-        let (Some(open), Some(looked)) = (open, &self.looked) else {
+        let (Some(open), Some(looked)) = (open, self.looked.clone()) else {
             return Err(Refusal::NotLookedAt.to_string());
         };
-        close_unknown(&mut self.disk, looked, typed).map_err(text)?;
+        close_unknown(&mut self.disk, &looked, typed).map_err(text)?;
         self.looked = None;
-        Ok(self.log("close", &open, view::state_word(ChangeState::ClosedUnknown)))
+        let state = view::state_word(ChangeState::ClosedUnknown);
+        let notes = self.log("close", &open, state);
+        Ok(Recovered::closed(&open, &looked, state, notes))
     }
 
     pub fn damaged_lines(&self) -> Result<usize, String> {

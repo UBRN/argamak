@@ -3,6 +3,8 @@
 
 #![allow(dead_code)] // each test program uses a part of it
 
+pub mod late;
+
 use argamak::car::Config;
 use argamak::common::Source;
 use argamak::knowledge;
@@ -31,7 +33,15 @@ pub fn config(profile: &str, definitions: Option<&str>) -> Config {
         profile: knowledge::load(profile).unwrap(),
         zones_dir: Some(fixtures()),
         definitions: definitions.map(str::to_owned),
+        special_session: Default::default(),
     }
+}
+
+/// The same, with the extended session allowed for one module.
+pub fn with_session(mut config: Config, module: &str) -> Config {
+    // Not checked here, so that a test can name a safety module too.
+    config.special_session.insert(module.to_owned());
+    config
 }
 
 pub fn psa() -> Config {

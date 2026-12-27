@@ -13,6 +13,10 @@
 //! - A person looked at the zones that an outcome named and accepts them: the `accepted` argument of recover. This excuses
 //!   any difference, because without it the change could never be closed. It says nothing about later changes.
 //!
+//! The fault codes from before and after a change are compared only when both lists are known to be whole. A list that is
+//! refused, contradicts itself or differs between its readings is never taken for one without new codes: the outcome says
+//! why it is not known, names the codes that came all the same, and a restore goes no further.
+//!
 //! What the whole thing cannot do is in `LIMITS`. The engine below works on any `Unit` and `Vault`; `Workshop` is the only
 //! way to it from outside, and works on the simulator only.
 
@@ -37,7 +41,7 @@ mod workshop;
 
 pub use plan::Change;
 pub use recover::{DISMISS_PHRASE, closing_phrase, recovery_phrase};
-pub use view::{Applied, OpenChange, PlanView, Recovered, Restored, SnapshotView};
+pub use view::{Applied, NewCodes, OpenChange, PlanView, Recovered, Restored, SnapshotView};
 pub use workshop::{Approve, Workshop};
 
 use apply::{Approval, apply, apply_each};
@@ -46,7 +50,7 @@ use outcome::{Holds, Outcome, Sent};
 use plan::{Restore, phrase, plan, restore_plans, undo};
 use recover::{close_unknown, needs_a_word, recover};
 use refusal::{Failure, Refusal};
-use unit::{Conditions, LinkLost, Unit, WritableUnit, WriteAnswer};
+use unit::{Conditions, FaultList, LinkLost, Unit, WritableUnit, WriteAnswer};
 use vault::{Disk, Vault, VaultError};
 
 use crate::common::ZoneId;

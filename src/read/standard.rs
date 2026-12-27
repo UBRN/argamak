@@ -1,7 +1,9 @@
 //! Standard OBD-II: the first question to the whole car, and which unit offers which value. The
 //! engine unit is part of every car, so a result without it is never called complete.
 
-use crate::car::{self, Answers, Config, ENGINE, Elm, ElmError, Request};
+use crate::car::{
+    self, Answers, Config, ENGINE, Elm, ElmError, Question, Request, Stray, answered_again,
+};
 use crate::common::Source;
 use crate::knowledge::CanId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +33,13 @@ impl Listed {
     }
 }
 
+/// Whether a list that says if this unit offers `id` came once more when nobody asked for it. Then it is not
+/// known what it offers, nor what hangs on that. `list` gives the request for the list behind a parameter.
+pub fn listed_again(strays: &[Stray], list: impl Fn(u8) -> Request, unit: CanId, id: u8) -> bool {
+    let mut lists = (0..id).step_by(0x20);
+    lists.any(|base| answered_again(strays, &list(base), unit))
+}
+
 /// A connection on which the car has answered the standard first request.
 pub struct Obd {
     pub elm: Elm,
@@ -48,11 +57,26 @@ fn bitmap(answer: Result<Vec<u8>, ElmError>) -> Result<[u8; 4], ElmError> {
 }
 
 impl Obd {
-    pub fn connect(config: &Config, mut elm: Elm) -> Result<Obd, String> {
+    pub fn connect(config: &Config, elm: Elm) -> Result<Obd, String> {
+        Obd::connect_within(config, elm, &mut None)
+    }
+
+    /// The same within the question that another connection has begun, if one has: one limit holds for both.
+    pub fn connect_within(
+        config: &Config,
+        mut elm: Elm,
+        question: &mut Option<Question>,
+    ) -> Result<Obd, String> {
         let source = elm.source();
-        let answers = elm
-            .request(&Request::current_data(0x00))
-            .map_err(|e| no_first_answer(config, source, &e))?;
+        let first = Request::current_data(0x00);
+        let answers = match *question {
+            None => elm.request(&first),
+            Some(begun) => elm
+                .request_again(begun, &first)
+                .ok_or("not asked again: the limit of one question is reached")?,
+        };
+        *question = Some(elm.question());
+        let answers = answers.map_err(|e| no_first_answer(config, source, &e))?;
         let first = Listed::new(answers);
         let good = first.maps.keys().map(|id| (*id, None));
         let bad = first

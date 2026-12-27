@@ -39,7 +39,7 @@ have the expected form is shown.
 | Result | Means | Exit status |
 |---|---|---|
 | `not_possible` | something that is required is not there | 0 |
-| `unknown` | something that is required is not known | 3 |
+| `unknown` | something that is required is not known, or the report is cut off | 3 |
 | `no_obstacle_found` | nothing that was checked stands against it | 0 |
 
 A report that cannot be used ends with status 1, a command that is written wrongly with 2. A result says

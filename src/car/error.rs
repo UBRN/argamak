@@ -1,5 +1,7 @@
 //! What can go wrong between the program and a control unit, and what the adapter says about it.
 
+use crate::knowledge::CanId;
+
 pub(super) const CONNECTION_LOST: &str = "lost the connection to the adapter";
 
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
@@ -30,10 +32,28 @@ pub enum ElmError {
     Empty,
     #[error("the module refused: {}", super::reply::refusal(*.0))]
     Negative(u8),
+    #[error("the extended session of this module was not allowed, so nothing was sent")]
+    NotAllowed,
     #[error("the module asked for more time and no final answer arrived")]
     Pending,
     #[error("the reply does not belong to the request; another tool may be talking to the car")]
     Mismatch,
+    #[error("the control unit gave two answers that do not fit together, so none is believed")]
+    Contradicted,
+    /// A frame alone could not prove this value.
+    #[error(
+        "no second reading confirmed this one, so the value changes all the time or something was lost on \
+         the way"
+    )]
+    Unsettled,
+    /// The end of one line and the beginning of the next were lost, or this unit was silent.
+    #[error(
+        "control unit {0} offers this too and did not answer. An answer of it that ran together with \
+         the one before looks the same, so it is not known whose value this is"
+    )]
+    Without(CanId),
+    #[error("the adapter measured a voltage that no 12 V car has, so it is not known")]
+    Voltage,
     #[error("the adapter did not finish its reply in time")]
     Timeout,
     /// Holds what went wrong first.
@@ -61,6 +81,14 @@ pub enum ElmError {
 }
 
 impl ElmError {
+    /// Whether a reply came and lost something on the way. The connection is not in doubt.
+    pub fn is_damage(&self) -> bool {
+        matches!(
+            self,
+            ElmError::Truncated | ElmError::Garbled | ElmError::BufferFull
+        )
+    }
+
     /// Errors after which nothing more is sent on this connection, because the
     /// state of the adapter or of the request is not known.
     pub fn is_fatal(&self) -> bool {
@@ -89,38 +117,39 @@ impl ElmError {
 
 /// Fixed words an adapter prints when something went wrong. The line itself is
 /// never put in an error: it can carry data bytes from the car.
-const ADAPTER_FAILURES: [&str; 8] = [
-    "BUS BUSY",
-    "BUS ERROR",
-    "DATA ERROR",
-    "RX ERROR",
-    "FB ERROR",
-    "LV RESET",
-    "ACT ALERT",
-    "LP ALERT",
+const FAILURES: [(&str, ElmError); 14] = [
+    ("ELM327", ElmError::AdapterReset),
+    ("NO DATA", ElmError::NoData),
+    ("UNABLE TO CONNECT", ElmError::UnableToConnect),
+    ("CAN ERROR", ElmError::CanError),
+    ("STOPPED", ElmError::Stopped),
+    ("BUFFER FULL", ElmError::BufferFull),
+    ("BUS BUSY", ElmError::Adapter("BUS BUSY")),
+    ("BUS ERROR", ElmError::Adapter("BUS ERROR")),
+    ("DATA ERROR", ElmError::Adapter("DATA ERROR")),
+    ("RX ERROR", ElmError::Adapter("RX ERROR")),
+    ("FB ERROR", ElmError::Adapter("FB ERROR")),
+    ("LV RESET", ElmError::Adapter("LV RESET")),
+    ("ACT ALERT", ElmError::Adapter("ACT ALERT")),
+    ("LP ALERT", ElmError::Adapter("LP ALERT")),
 ];
 
 pub(super) fn failure_line(line: &str) -> Option<ElmError> {
-    if line == "?" {
-        Some(ElmError::UnknownCommand)
-    } else if line.contains("ELM327") {
-        Some(ElmError::AdapterReset)
-    } else if line.contains("NO DATA") {
-        Some(ElmError::NoData)
-    } else if line.contains("UNABLE TO CONNECT") {
-        Some(ElmError::UnableToConnect)
-    } else if line.contains("CAN ERROR") {
-        Some(ElmError::CanError)
-    } else if line.contains("STOPPED") {
-        Some(ElmError::Stopped)
-    } else if line.contains("BUFFER FULL") {
-        Some(ElmError::BufferFull)
-    } else if line.starts_with("ERR") {
-        Some(ElmError::Adapter("ERR"))
-    } else {
-        ADAPTER_FAILURES
-            .iter()
-            .find(|word| line.contains(*word))
-            .map(|word| ElmError::Adapter(word))
+    match line {
+        "?" => Some(ElmError::UnknownCommand),
+        _ if line.starts_with("ERR") => Some(ElmError::Adapter("ERR")),
+        _ => {
+            let mut words = FAILURES.into_iter();
+            words.find_map(|(word, error)| line.contains(word).then_some(error))
+        }
     }
+}
+
+/// The same text with such words on lines of their own. A lost line end would hide the frame before them.
+pub(super) fn words_apart(text: &str) -> String {
+    let apart = |text: String, (word, _): (&str, ElmError)| match text.contains(word) {
+        true => text.replace(word, &format!("\r{word}\r")),
+        false => text,
+    };
+    FAILURES.into_iter().fold(text.to_owned(), apart)
 }

@@ -42,7 +42,7 @@ pub struct Simulator {
 #[derive(Default)]
 struct Faults {
     scripted: HashMap<String, String>,
-    once: HashMap<String, String>,
+    once: HashMap<String, VecDeque<String>>,
     hanging: Vec<String>,
     broken_write: Option<String>,
     slow: Option<(String, Duration)>,
@@ -72,9 +72,11 @@ impl Simulator {
         self.faults.scripted.insert(command.into(), reply.into());
     }
 
-    /// Misbehave: answer `command` with `reply` the first time only.
+    /// Misbehave: answer `command` with `reply` the first time only. A second call is about the second
+    /// time, and so on.
     pub fn answer_first(&mut self, command: &str, reply: &str) {
-        self.faults.once.insert(command.into(), reply.into());
+        let replies = self.faults.once.entry(command.into()).or_default();
+        replies.push_back(reply.into());
     }
 
     /// Misbehave: never answer `command`. The car still does what it says.
@@ -127,7 +129,8 @@ impl Simulator {
     }
 
     fn respond(&mut self, command: &str) -> io::Result<String> {
-        if let Some(reply) = self.faults.once.remove(command) {
+        let once = self.faults.once.get_mut(command);
+        if let Some(reply) = once.and_then(VecDeque::pop_front) {
             return Ok(reply);
         }
         if let Some(reply) = self.faults.scripted.get(command) {

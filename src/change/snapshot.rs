@@ -1,6 +1,6 @@
 //! Reads, keeps and compares every zone of a unit.
 
-use super::{Context, LinkLost, Refusal, Rules, Unit, Vault};
+use super::{Context, FaultList, LinkLost, Refusal, Rules, Unit, Vault};
 use crate::common::ZoneId;
 use crate::store::{Snapshot, UnitId, ZoneRead};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,14 +22,15 @@ pub(super) fn same_unit(expected: &UnitId, actual: &UnitId) -> Result<(), Refusa
     Ok(())
 }
 
-/// Reads every zone twice, and the fault codes once: they are only compared, never put back. A single reading could hold
-/// a transmission error, and would then be written back by an undo.
+/// Reads every zone twice: a single reading could hold a transmission error, and would then be written back by an undo.
+/// The fault codes are only compared, never put back. A list that is not known to be whole is kept as none, so the list as
+/// it came is given beside the snapshot.
 pub(super) fn take(
     unit: &mut dyn Unit,
     id: UnitId,
     rules: &Rules,
     context: &Context,
-) -> Result<Snapshot, Refusal> {
+) -> Result<(Snapshot, FaultList), Refusal> {
     let first = read_all(unit)?;
     let zones = read_all(unit)?;
     let all: BTreeSet<&ZoneId> = first.keys().chain(zones.keys()).collect();
@@ -44,14 +45,19 @@ pub(super) fn take(
     if !unstable.is_empty() {
         return Err(Refusal::Unstable(unstable));
     }
-    Ok(Snapshot {
+    let faults = unit.faults();
+    if let Some(lost) = faults.lost {
+        return Err(lost.into());
+    }
+    let snapshot = Snapshot {
         tool_version: context.tool_version.clone(),
         taken_at: context.now,
         unit: id,
         simulated: context.simulated,
         zones,
-        faults: unit.faults()?,
-    })
+        faults: faults.kept(),
+    };
+    Ok((snapshot, faults))
 }
 
 fn read_all(unit: &mut dyn Unit) -> Result<BTreeMap<ZoneId, ZoneRead>, LinkLost> {

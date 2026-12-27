@@ -1,15 +1,19 @@
 //! A short text about one car: what answered and what did not. It is made to be posted, so it holds
 //! no value read from the car, no fault code and no path, and nothing that says whose car it is.
 
-use super::{
-    CodeList, Identified, faults, identify, live, module_faults, plan_faults, plan_identify, status,
-};
-use crate::car::Config;
+use super::faults::{CodeList, Faults, Lists, SEEN_ONCE};
+use super::identify::read_identifiers;
+use super::live::{Sampled, sample};
+use super::module_faults::{ModuleReadings, each_once};
+use super::status::status_in;
+use super::{Identified, Status, plan_faults, plan_identify};
+use crate::car::{Config, Memory, Stray};
 use crate::common::Source;
-use crate::knowledge::VARIANT_IDENTIFIER;
 use crate::knowledge::definitions::data_looks_like_identity;
+use crate::knowledge::{Module, VARIANT_IDENTIFIER};
 use crate::link::{Reused, Transport};
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 /// What only the person knows.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -102,11 +106,10 @@ pub fn test_report(
     open: Open,
 ) -> Result<TestReport, String> {
     about.check()?;
-    for name in modules {
-        config.profile.module(name)?;
-    }
+    let modules = each_once(config, modules)?;
     let link = Reused::default();
-    let state = status(config, link.next(&mut *open)?);
+    let memory = Memory::default();
+    let state = status_in(config, link.next(&mut *open)?, &memory, &mut None);
     // The same connection is used to the end, unless a step leaves it uncertain. The reason names the
     // port or the adapter, and that can be a person's name.
     let mut next = || {
@@ -116,38 +119,29 @@ pub fn test_report(
         })
     };
     let open: Open = &mut next;
-    let mut checks = Vec::new();
-    let source = match state {
-        Err(reason) => {
-            checks.push(check("adapter", Err(reason)));
-            config.target.source()
-        }
-        Ok(state) => {
-            checks.push(check("adapter", Ok(state.adapter)));
-            let volts = state.voltage.map(|volts| format!("{volts} V"));
-            checks.push(check(
-                "supply voltage",
-                volts.ok_or(or_unknown(state.voltage_reason)),
-            ));
-            let units = state.control_units.join(", ");
-            let obd = match state.car_reason {
-                None => Ok(format!("control units {units}")),
-                Some(reason) => Err(reason),
-            };
-            let answers = obd.is_ok() || !units.is_empty();
-            checks.push(check("standard OBD-II", obd));
-            if answers {
-                checks.extend(fault_lists(config, open));
-                checks.extend(live_values(config, open));
-            }
-            for name in modules {
-                checks.extend(module(config, open, name));
-            }
-            state.source
-        }
-    };
+    let there = state.is_ok();
+    let first = First::new(config, state);
+    let mut lists = Lists::new(config, &memory);
+    lists.leave_out("not asked for, because the first question to the car failed".into());
+    let live = first.answers.then(|| {
+        lists.read(open);
+        open().and_then(|link| sample(config, link, &[], 1, None, &memory))
+    });
+    let modules = modules.into_iter().filter(|_| there);
+    let modules = modules.map(|module| Named::ask(config, open, module, &memory));
+    let modules: Vec<Named> = modules.collect();
+    // Judged after everything, because a code can come late, also while something else is read.
+    let mut checks = first.checks;
+    match lists.judged() {
+        Ok(found) => checks.extend(fault_lists(found)),
+        Err(reason) if first.answers => checks.push(check("fault codes", Err(reason))),
+        Err(_) => {}
+    }
+    checks.extend(live.into_iter().flat_map(live_values));
+    let strays = memory.heard().strays;
+    checks.extend(modules.into_iter().flat_map(|one| one.checks(&strays)));
     Ok(TestReport {
-        source,
+        source: first.source,
         version: env!("CARGO_PKG_VERSION"),
         computer: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         about,
@@ -155,6 +149,83 @@ pub fn test_report(
         profile: config.profile.id.clone(),
         checks,
     })
+}
+
+/// How the first question went.
+struct First {
+    source: Source,
+    checks: Vec<Check>,
+    /// Whether any control unit answered it.
+    answers: bool,
+}
+
+impl First {
+    fn new(config: &Config, state: Result<Status, String>) -> First {
+        let state = match state {
+            Ok(state) => state,
+            Err(reason) => {
+                return First {
+                    source: config.target.source(),
+                    checks: vec![check("adapter", Err(reason))],
+                    answers: false,
+                };
+            }
+        };
+        let volts = state.voltage.map(|volts| format!("{volts} V"));
+        let units = state.control_units.join(", ");
+        let obd = match state.car_reason {
+            None => Ok(format!("control units {units}")),
+            Some(reason) => Err(reason),
+        };
+        First {
+            source: state.source,
+            answers: obd.is_ok() || !units.is_empty(),
+            checks: vec![
+                check("adapter", Ok(state.adapter)),
+                check(
+                    "supply voltage",
+                    volts.ok_or(or_unknown(state.voltage_reason)),
+                ),
+                check("standard OBD-II", obd),
+            ],
+        }
+    }
+}
+
+/// A module that a person named, asked for what its profile offers.
+struct Named<'a> {
+    module: &'a Module,
+    kind: Option<Result<Identified, String>>,
+    codes: Option<ModuleReadings<'a>>,
+}
+
+impl<'a> Named<'a> {
+    fn ask(config: &'a Config, open: Open, module: &'a Module, memory: &Memory) -> Named<'a> {
+        let kind = plan_identify(config, &module.name).is_ok().then(|| {
+            let link = open()?;
+            read_identifiers(config, link, module, &module.identify, false, memory)
+        });
+        let codes = plan_faults(config, &module.name).is_ok();
+        let codes = codes.then(|| ModuleReadings::read(config, open(), module, memory));
+        Named {
+            module,
+            kind,
+            codes,
+        }
+    }
+
+    fn checks(self, strays: &[Stray]) -> Vec<Check> {
+        let name = &self.module.name;
+        let kind = self.kind.map(|kind| {
+            let mut found = kind?;
+            found.take_back(strays, self.module);
+            kind_of(found, name)
+        });
+        let kind = kind.map(|kind| check(&format!("module {name}"), kind));
+        let codes = self.codes.map(|codes| gives_codes(&codes));
+        let codes = codes.map(|codes| check(&format!("module {name} fault codes"), codes));
+        kind.into_iter().chain(codes).collect()
+    }
 }
 
 fn or_unknown(reason: Option<String>) -> String {
@@ -171,30 +242,44 @@ fn check(what: &str, result: Result<String, String>) -> Check {
 }
 
 /// Whether each list is whole, and how many codes it has. The codes themselves are the person's.
-fn fault_lists(config: &Config, open: Open) -> Vec<Check> {
-    let found = match open().and_then(|link| faults(config, link)) {
-        Ok(found) => found,
-        Err(reason) => return vec![check("fault codes", Err(reason))],
-    };
+fn fault_lists(found: Faults) -> Vec<Check> {
+    let refused = found
+        .notes
+        .iter()
+        .filter(|note| note.contains("does not know the setting"));
+    let refused: Vec<Check> = refused
+        .map(|note| check("adapter setting", Err(note.clone())))
+        .collect();
     let judged = |list: CodeList| match list.ok {
         true => Ok(match list.codes.map_or(0, |codes| codes.len()) {
             0 => "a complete list, no codes".to_owned(),
             1 => "a complete list with 1 code".to_owned(),
             count => format!("a complete list with {count} codes"),
         }),
-        false => Err(or_unknown(list.reason)),
+        false => Err(with_seen(list.reason, list.seen_once.len())),
     };
-    vec![
+    let lists = [
         check("stored fault codes", judged(found.stored)),
         check("pending fault codes", judged(found.pending)),
         check("permanent fault codes", judged(found.permanent)),
-    ]
+    ];
+    lists.into_iter().chain(refused).collect()
+}
+
+/// Why a list is not known, with how many codes came, but not in two readings. The codes are the person's.
+fn with_seen(reason: Option<String>, seen_once: usize) -> String {
+    let reason = or_unknown(reason);
+    match seen_once {
+        0 => reason,
+        1 => format!("{reason}; 1 code was {SEEN_ONCE}"),
+        more => format!("{reason}; {more} codes were {SEEN_ONCE}"),
+    }
 }
 
 /// Which live values the car gives. Those it says it does not have are left out.
-fn live_values(config: &Config, open: Open) -> Vec<Check> {
-    let found = match open().and_then(|link| live(config, link, &[], 1)) {
-        Ok(found) => found,
+fn live_values(sampled: Result<Sampled, String>) -> Vec<Check> {
+    let found = match sampled {
+        Ok(sampled) => sampled.judged(),
         Err(reason) => return vec![check("live values", Err(reason))],
     };
     let offered = found
@@ -212,42 +297,36 @@ fn live_values(config: &Config, open: Open) -> Vec<Check> {
         .collect()
 }
 
-/// What a module says it is, and whether it gives its fault codes, as far as the profile offers that.
-fn module(config: &Config, open: Open, name: &str) -> Vec<Check> {
-    let mut checks = Vec::new();
-    if plan_identify(config, name).is_ok() {
-        let kind = kind_of(config, open, name);
-        checks.push(check(&format!("module {name}"), kind));
-    }
-    if plan_faults(config, name).is_ok() {
-        let gave = gives_codes(config, open, name);
-        checks.push(check(&format!("module {name} fault codes"), gave));
-    }
-    checks
-}
-
-fn gives_codes(config: &Config, open: Open, name: &str) -> Result<String, String> {
-    let found = module_faults(config, open()?, name)?;
+/// Whether a module gives its fault codes.
+fn gives_codes(codes: &ModuleReadings) -> Result<String, String> {
+    let found = codes.judged()?;
+    // One fault may have come in two states.
+    let seen_once: BTreeSet<&String> = found.seen_once.iter().map(|one| &one.code).collect();
+    let seen_once = seen_once.len();
     let gave = match found.ok {
         true => Ok("a complete list".into()),
-        false => Err(or_unknown(found.reason)),
+        false => Err(with_seen(found.reason, seen_once)),
     };
-    with_cleanup(gave, found.cleanup)
+    with_session(gave, found.session, found.cleanup)
 }
 
-/// Adds how the module was left, when that is not certain.
-fn with_cleanup(gave: Result<String, String>, cleanup: Option<String>) -> Result<String, String> {
+/// Adds which session was used, and how the module was left when that is not certain.
+fn with_session(
+    gave: Result<String, String>,
+    session: &str,
+    cleanup: Option<String>,
+) -> Result<String, String> {
     let add = |text: String| match &cleanup {
-        Some(cleanup) => format!("{text}; {cleanup}"),
-        None => text,
+        Some(cleanup) => format!("{text}; {session} session; {cleanup}"),
+        None => format!("{text}; {session} session"),
     };
     gave.map(add).map_err(add)
 }
 
-fn kind_of(config: &Config, open: Open, name: &str) -> Result<String, String> {
-    let mut found = identify(config, open()?, name, false)?;
-    let cleanup = found.cleanup.take();
-    with_cleanup(kind_shown(found, name), cleanup)
+/// What a module says it is.
+fn kind_of(mut found: Identified, name: &str) -> Result<String, String> {
+    let (session, cleanup) = (found.session, found.cleanup.take());
+    with_session(kind_shown(found, name), session, cleanup)
 }
 
 fn kind_shown(found: Identified, name: &str) -> Result<String, String> {
@@ -263,10 +342,24 @@ fn kind_shown(found: Identified, name: &str) -> Result<String, String> {
              shows its bytes"
         )),
         Some(reason) => Err(format!("not identified: {reason}")),
-        None if answered == 0 => Err("gave none of its identification".into()),
+        None if answered == 0 => Err(format!(
+            "gave none of its identification{}",
+            missing(&found)
+        )),
         None => Ok(format!(
-            "gave {answered} of {} identification values",
-            found.identifiers.len()
+            "gave {answered} of {} identification values{}",
+            found.identifiers.len(),
+            missing(&found)
         )),
     }
+}
+
+/// What a module did not give of its identification, and why. A reason holds no bytes.
+fn missing(found: &Identified) -> String {
+    let failed = found.identifiers.iter().filter(|one| !one.ok);
+    let failed = failed.map(|one| {
+        let why = one.reason.as_deref().unwrap_or("no reason is known");
+        format!("; {}: {why}", one.id)
+    });
+    failed.collect()
 }
