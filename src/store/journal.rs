@@ -151,8 +151,8 @@ impl Journal {
                         return Err(StoreError::JournalConflict(seq));
                     }
                 }
-                Some(Record::Dismiss { line }) => *dismissed.entry(line).or_default() += 1,
-                None => *damaged.entry(Sha256::digest(&line).into()).or_default() += 1,
+                Some(Record::Dismiss { line }) => one_more(&mut dismissed, line),
+                None => one_more(&mut damaged, Sha256::digest(&line).into()),
             }
         }
         keep_highest(&mut self.damaged, damaged);
@@ -188,6 +188,11 @@ impl Journal {
         });
         changes.chain(damaged).collect()
     }
+}
+
+fn one_more<K: Ord>(counts: &mut BTreeMap<K, u32>, key: K) {
+    let count = counts.entry(key).or_default();
+    *count = count.saturating_add(1);
 }
 
 fn keep_highest<K: Ord>(all: &mut BTreeMap<K, u32>, copy: BTreeMap<K, u32>) {
@@ -238,11 +243,11 @@ impl Store {
         ] {
             let mut held: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
             for line in lines(has) {
-                *held.entry(line).or_default() += 1;
+                one_more(&mut held, line);
             }
             for line in lines(other) {
                 match held.get_mut(&line) {
-                    Some(count) if *count > 0 => *count -= 1,
+                    Some(count @ 1..) => *count = count.saturating_sub(1),
                     _ => disk::append_line(target, &line)?,
                 }
             }

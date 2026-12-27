@@ -97,10 +97,10 @@ fn encode(body: &Body) -> Result<Vec<u8>, StoreError> {
 
 /// The parser's message is dropped on purpose: it can quote identity data.
 fn decode(bytes: &[u8]) -> Option<Body> {
-    let end = bytes.iter().position(|&byte| byte == b'\n')?;
-    let json = &bytes[end + 1..];
+    let mut parts = bytes.splitn(2, |&byte| byte == b'\n');
+    let (first, json) = (parts.next()?, parts.next()?);
     let header = format!("{HEADER} {:x}", Sha256::digest(json));
-    if bytes[..end] != *header.as_bytes() {
+    if first != header.as_bytes() {
         return None;
     }
     serde_json::from_slice(json).ok()
@@ -280,6 +280,13 @@ impl Store {
         Ok(list)
     }
 
+    /// The snapshots that have no good copy left, by name: they are there, but cannot be used.
+    pub fn damaged(&self) -> Result<Vec<String>, StoreError> {
+        let mut names: Vec<String> = self.names()?.into_iter().collect();
+        names.retain(|name| !is_name(name) || self.copies(name).iter().all(Result::is_err));
+        Ok(names)
+    }
+
     /// `wanted`, or the same with a number behind it when a snapshot has that name already.
     pub fn free_name(&self, wanted: &str) -> Result<String, StoreError> {
         let taken = self.names()?;
@@ -307,12 +314,12 @@ impl Store {
     /// name the store would not give. One of the two directories may be gone, not both.
     fn names(&self) -> Result<BTreeSet<String>, StoreError> {
         let mut names = BTreeSet::new();
-        let mut gone = 0;
+        let mut one_is_gone = false;
         for dir in &self.dirs {
             let entries = match fs::read_dir(dir) {
                 Ok(entries) => entries,
-                Err(error) if error.kind() == io::ErrorKind::NotFound && gone == 0 => {
-                    gone += 1;
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !one_is_gone => {
+                    one_is_gone = true;
                     continue;
                 }
                 Err(error) => return Err(disk::failed("list", dir)(error)),

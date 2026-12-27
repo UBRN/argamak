@@ -40,24 +40,39 @@ pub struct TestReport {
 
 type Open<'a> = &'a mut dyn FnMut() -> Result<Box<dyn Transport>, String>;
 
-/// Whether somebody typed a vehicle number (VIN): 17 letters and digits, also in lower case or in
-/// groups. The last four are digits in most of them, and words of a car's name are left out, so
-/// that "208 1.2 PureTech 130" is not taken for one.
-fn holds_vehicle_number(text: &str) -> bool {
-    let is_word = |part: &str| part.len() >= 5 && part.chars().all(char::is_alphabetic);
-    let parts = text.split([' ', '-']);
-    let joined: String = parts
-        .map(|part| match is_word(part) {
-            true => "/".to_owned(),
-            false => part.to_ascii_uppercase(),
-        })
-        .collect();
+/// Whether 17 characters can be a vehicle number (VIN): it has no I, O or Q, many digits, and ends in
+/// digits in most cars.
+fn fits_vehicle_number(text: &[u8]) -> bool {
+    let fits = |b: &u8| b.is_ascii_alphanumeric() && !b"IOQ".contains(&b.to_ascii_uppercase());
     let digits = |part: &[u8]| part.iter().filter(|b| b.is_ascii_digit()).count();
-    joined.as_bytes().windows(17).any(|part| {
-        // A VIN has no I, O or Q.
-        let fits = |b: &u8| b.is_ascii_alphanumeric() && !b"IOQ".contains(b);
-        part.iter().all(fits) && digits(&part[13..]) == 4 && digits(part) >= 6
-    })
+    let end = text.last_chunk::<4>();
+    text.len() == 17
+        && text.iter().all(fits)
+        && digits(text) >= 6
+        && end.is_some_and(|end| digits(end) == 4)
+}
+
+/// Whether somebody typed a vehicle number, also in lower case or in groups with anything between them.
+/// A group begins and ends with the number, so that "Mazda 6 2.2 AWD 2021" is not taken for one; a
+/// model year behind such a name does not count as the end of a number.
+fn holds_vehicle_number(text: &str) -> bool {
+    let parts = text.split(|c: char| !c.is_alphanumeric());
+    let parts: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
+    let is_year =
+        |part: &str| part.len() == 4 && (part.starts_with("19") || part.starts_with("20"));
+    let glued = |part: &&str| part.as_bytes().windows(17).any(fits_vehicle_number);
+    let mut starts = (0..parts.len()).filter_map(|first| parts.get(first..));
+    let grouped = starts.any(|rest| {
+        let mut joined = String::new();
+        for part in rest {
+            joined.push_str(part);
+            if joined.len() >= 17 {
+                return fits_vehicle_number(joined.as_bytes()) && !is_year(part);
+            }
+        }
+        false
+    });
+    grouped || parts.iter().any(glued)
 }
 
 impl About {

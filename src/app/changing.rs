@@ -95,8 +95,12 @@ pub fn undo(start: Start, json: bool) -> Result<bool, String> {
 pub fn restore(start: Start, json: bool, snapshot: Option<&str>) -> Result<bool, String> {
     let Some(snapshot) = snapshot else {
         let source = start.config.target.source();
-        let snapshots = workshop(start)?.snapshots()?;
-        let list = Snapshots { source, snapshots };
+        let shop = workshop(start)?;
+        let list = Snapshots {
+            source,
+            snapshots: shop.snapshots()?,
+            damaged: shop.damaged_snapshots()?,
+        };
         return print(json, &list, change_text::snapshots);
     };
     let (person, mut shop) = with_person(start)?;
@@ -141,7 +145,8 @@ fn settle_change(
         // It was looked at and nothing can prove it, so a person may close it on their own word.
         Err(reason) if shop.needs_a_word()? => {
             person.tell(&reason);
-            shop.close_unknown(&ask(person, &closing_phrase(open.zone_id))?)?;
+            let typed = ask(person, &closing_phrase(open.zone_id))?;
+            settled.notes = shop.close_unknown(&typed)?;
             settled.state = "closed without proof";
             settled.text = "the change was closed without proof of what the unit holds".into();
         }

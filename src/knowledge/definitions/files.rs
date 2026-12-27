@@ -6,18 +6,33 @@ use crate::common::{clean, read_bounded};
 use crate::knowledge::{CanId, Module};
 use std::path::{Component, Path, PathBuf};
 
-fn find_files(dir: &Path, name: &str, depth: u32, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() && depth > 0 {
-            find_files(&entry.path(), name, depth - 1, found);
-        } else if kind.is_file() && entry.file_name() == name {
-            found.push(entry.path());
+/// What a search for one file came to.
+#[derive(Default)]
+struct Search {
+    found: Vec<PathBuf>,
+    /// The first place that could not be looked at, and why.
+    unread: Option<std::io::Error>,
+}
+
+impl Search {
+    /// Looks in `dir` and in `deeper` levels below it.
+    fn look(&mut self, dir: &Path, name: &str, deeper: &[()]) {
+        let entries = std::fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>);
+        let entries = entries.unwrap_or_else(|e| {
+            self.unread.get_or_insert(e);
+            Vec::new()
+        });
+        for entry in entries {
+            match (entry.file_type(), deeper) {
+                (Ok(kind), [_, rest @ ..]) if kind.is_dir() => self.look(&entry.path(), name, rest),
+                (Ok(kind), _) if kind.is_file() && entry.file_name() == name => {
+                    self.found.push(entry.path());
+                }
+                (Ok(_), _) => {}
+                (Err(e), _) => {
+                    self.unread.get_or_insert(e);
+                }
+            }
         }
     }
 }
@@ -27,12 +42,17 @@ pub fn zone_file(dir: Option<&Path>, module: &Module, name: &str) -> Result<Zone
     let dir = dir.ok_or(
         "no zone definitions: give --zones-dir or ARGAMAK_ZONES_DIR (a PyPSADiag checkout)",
     )?;
-    let mut found = Vec::new();
+    let mut search = Search::default();
     // PyPSADiag keeps the files in json/<family>/.
-    find_files(dir, name, 3, &mut found);
-    let path = match &found[..] {
-        [path] => path,
-        [] => return Err(format!("{name} not found in the zones directory")),
+    search.look(dir, name, &[(); 3]);
+    let path = match (&search.found[..], &search.unread) {
+        ([path], _) => path,
+        ([], None) => return Err(format!("{name} not found in the zones directory")),
+        ([], Some(error)) => {
+            return Err(format!(
+                "{name} not found in the zones directory, and a part of it could not be read: {error}"
+            ));
+        }
         _ => {
             return Err(format!(
                 "{name} exists more than once in the zones directory"

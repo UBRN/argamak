@@ -94,10 +94,8 @@ pub fn is_adapter_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     // "iCar Pro" and "V-iCar", not "MiniCar".
     let icar = name.match_indices("icar").any(|(at, _)| {
-        !name[..at]
-            .chars()
-            .next_back()
-            .is_some_and(char::is_alphanumeric)
+        let before = name.get(..at).and_then(|start| start.chars().next_back());
+        !before.is_some_and(char::is_alphanumeric)
     });
     icar || ADAPTER_WORDS.iter().any(|word| name.contains(word))
 }

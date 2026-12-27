@@ -24,15 +24,19 @@ pub(super) fn decode(field: &Field, bytes: &[u8]) -> Result<String, String> {
 }
 
 impl Rules {
-    pub(super) fn of(profile: &Profile, module: &Module, variant: &Variant) -> Rules {
-        let never = never_changed().into_iter();
+    pub(super) fn of(
+        profile: &Profile,
+        module: &Module,
+        variant: &Variant,
+    ) -> Result<Rules, String> {
+        let never = never_changed()?.into_iter();
         let never = never.filter(|never| never.is_for(&profile.id, &module.name));
         let marks = variant.marks().into_iter().map(|mark| Mark {
             answer: VARIANT_IDENTIFIER,
             first: mark.first,
             any_of: mark.any_of.to_vec(),
         });
-        Rules {
+        Ok(Rules {
             kind: Kind {
                 profile: profile.id.clone(),
                 module: module.name.clone(),
@@ -47,7 +51,7 @@ impl Rules {
             volatile: module.live.iter().copied().collect(),
             encode,
             decode,
-        }
+        })
     }
 
     /// Says what there is to choose from, where a person or an assistant took a wrong name. Whether the
@@ -131,10 +135,10 @@ mod tests {
     #[test]
     fn every_known_setting_can_be_changed_and_changed_back() {
         let mut settings = 0;
-        for profile in knowledge::all() {
+        for profile in knowledge::all().unwrap() {
             for module in &profile.modules {
                 for variant in &module.variants {
-                    let rules = Rules::of(&profile, module, variant);
+                    let rules = Rules::of(&profile, module, variant).unwrap();
                     assert!(
                         rules.writable.is_disjoint(&rules.denied),
                         "{}",

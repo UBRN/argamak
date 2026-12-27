@@ -269,7 +269,7 @@ fn touches_more(field: &Field, old: &[u8], new: &[u8]) -> bool {
     let mask = field.mask.to_be_bytes();
     let allowed = |index: usize| {
         let offset = index.checked_sub(field.first)?;
-        let from_end = field.width.checked_sub(offset + 1)?;
+        let from_end = field.width.checked_sub(offset)?.checked_sub(1)?;
         mask.iter().rev().nth(from_end)
     };
     old.iter()

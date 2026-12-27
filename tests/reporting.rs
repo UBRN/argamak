@@ -198,6 +198,19 @@ fn a_vehicle_number_is_refused_however_it_is_typed() {
         "W0V ZZZ 000 0000 0001",
         "Opel W0V-ZZZ-00000000001",
         "w0v zzz00000000001 Corsa",
+        // a group of letters only, which could be a word
+        "WVWZZZ 1JZXW000001",
+        "WVWZZZ-1JZXW000001",
+        "VF3 LCYHZP FS123456",
+        "Audi A4 WAUZZZ 8K9BA000001 Avant",
+        // whatever is between the groups
+        "W0V.ZZZ.00000000001",
+        "W0V_ZZZ_00000000001",
+        "W0V/ZZZ/00000000001",
+        "W0V\tZZZ\t00000000001",
+        "W0V\u{a0}ZZZ\u{a0}00000000001",
+        "VIN:W0VZZZ00000000001",
+        "vinW0VZZZ00000000001",
     ] {
         assert!(refused(number), "{number}");
     }
@@ -207,6 +220,7 @@ fn a_vehicle_number_is_refused_however_it_is_typed() {
         "Mazda CX-5 2.2 AWD 2021",
         "Renault Megane 4 1.5 dCi 110 2018",
         "Opel Corsa-e 50 kWh 136 PS 2020",
+        "VW T6 2.0 TDB 150 DSG 2021",
     ] {
         assert!(!refused(car), "{car}");
     }

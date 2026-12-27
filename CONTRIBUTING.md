@@ -80,6 +80,8 @@ You need Rust 1.89 or newer. On Debian or Ubuntu also `pkg-config`, `libdbus-1-d
   without its tests.
 - The layers point one way (see the README). `tests/layers.rs` fails when one reaches upward.
 - An error tells the person what to do next.
+- Code outside the tests cannot use `unwrap`, `expect`, `panic!`, plain indexing or unchecked arithmetic: clippy stops it,
+  see `src/lib.rs`. A result that is dropped needs a comment that says why.
 - No code for features that do not exist yet.
 
 ## How a change is reviewed

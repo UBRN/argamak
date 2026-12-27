@@ -65,8 +65,13 @@ impl Adapter {
             let pairs: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
             if self.headers {
                 // A 29-bit identifier is shown as four pairs.
-                let id = match id.len() {
-                    8 => [&id[..2], &id[2..4], &id[4..6], &id[6..]].join(" "),
+                let digits: Vec<char> = id.chars().collect();
+                let id = match digits.len() {
+                    8 => digits
+                        .chunks(2)
+                        .map(String::from_iter)
+                        .collect::<Vec<_>>()
+                        .join(" "),
                     _ => id.to_owned(),
                 };
                 format!("{id} {}", pairs.join(" "))
@@ -75,18 +80,18 @@ impl Adapter {
             }
         };
         let length = message.len();
-        if length <= 7 {
+        let long = message.split_at_checked(6).filter(|_| length > 7);
+        let Some((first, rest)) = long else {
             return line(&[length as u8], message);
-        }
-        let (first, rest) = message.split_at(6);
+        };
         let mut lines = vec![line(&[0x10 | (length >> 8) as u8, length as u8], first)];
         // To a module outside standard OBD, the adapter can only ask for the rest
         // of a long reply when flow control was set up for that module.
         let module = !matches!(self.header.as_str(), "" | "7DF");
         let flow = self.flow_on && self.flow_data && self.flow_header == self.request_id();
         if !module || flow {
-            for (index, chunk) in rest.chunks(7).enumerate() {
-                lines.push(line(&[0x20 | ((index + 1) % 16) as u8], chunk));
+            for (number, chunk) in (0..16).cycle().skip(1).zip(rest.chunks(7)) {
+                lines.push(line(&[0x20 | number], chunk));
             }
         }
         lines.join("\r")

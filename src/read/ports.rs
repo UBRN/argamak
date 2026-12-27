@@ -27,7 +27,7 @@ pub struct Profiles {
     pub chosen: Profile,
 }
 
-pub fn profiles(config: &Config) -> Profiles {
+pub fn profiles(config: &Config) -> Result<Profiles, String> {
     let short = |family: Profile| Family {
         id: family.id,
         name: family.name,
@@ -35,11 +35,11 @@ pub fn profiles(config: &Config) -> Profiles {
         notes: family.notes,
         modules: family.modules.into_iter().map(|m| m.name).collect(),
     };
-    Profiles {
+    Ok(Profiles {
         source: config.target.source(),
-        profiles: knowledge::all().into_iter().map(short).collect(),
+        profiles: knowledge::all()?.into_iter().map(short).collect(),
         chosen: config.profile.clone(),
-    }
+    })
 }
 
 #[derive(Serialize)]

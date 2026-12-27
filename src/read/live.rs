@@ -125,9 +125,13 @@ impl Sampling {
         let answers = obd.elm.request(&Request::current_data(pid));
         for id in offered.units {
             let range = match answers.as_ref().map(|a| a.get(&id)) {
-                Ok(Some(Ok(message))) if message.len() == 2 + length => Ok(message[2 + byte]),
-                _ => Err("its scaling could not be read".to_owned()),
+                Ok(Some(Ok(message))) => match message.get(2..) {
+                    Some(data) if data.len() == length => data.get(byte).copied(),
+                    _ => None,
+                },
+                _ => None,
             };
+            let range = range.ok_or_else(|| "its scaling could not be read".to_owned());
             self.ranges.insert(id, range);
         }
     }
@@ -208,7 +212,7 @@ impl Sampling {
             self.state = "error";
         }
         let failed = match self.state {
-            "ok" => samples - count,
+            "ok" => samples.saturating_sub(count),
             "error" => samples,
             _ => 0,
         };
@@ -246,7 +250,7 @@ fn take_samples(
     samples: u32,
     stop: Option<&Stop>,
 ) -> Option<String> {
-    let mut silent = 0;
+    let mut silent = 0_u32;
     for _ in 0..samples {
         for one in sampling.iter_mut() {
             if let Some(reason) = stop.and_then(|stop| stop()) {
@@ -254,7 +258,7 @@ fn take_samples(
             }
             match one.sample(config, obd) {
                 Some(true) => silent = 0,
-                Some(false) => silent += 1,
+                Some(false) => silent = silent.saturating_add(1),
                 None => {}
             }
             // Nothing more can be sent, and what comes next would hide why.
@@ -304,7 +308,8 @@ pub fn live_until(
     notes.extend(obd.problems());
     if let Some(reason) = ended {
         notes.push(format!("sampling ended early: {reason}"));
-        for one in &mut sampling {
+        // A value that could not be asked for has a reason of its own.
+        for one in sampling.iter_mut().filter(|one| one.state == "ok") {
             one.ended = Some(reason.clone());
         }
     }

@@ -10,13 +10,13 @@ pub struct Serial {
     port: Box<dyn serialport::SerialPort>,
 }
 
-/// The speeds to open a port with, the next only when the one before is refused.
-fn speeds(chosen: Option<u32>) -> Vec<u32> {
+/// The speed to open a port with, and another one for when that is refused.
+fn speeds(chosen: Option<u32>) -> (u32, Option<u32>) {
     match chosen {
-        Some(speed) => vec![speed],
+        Some(speed) => (speed, None),
         // 38400 is the usual ELM327 speed; Bluetooth serial devices ignore it.
         // Some ports have no line speed and refuse to set one: 0 leaves it alone.
-        None => vec![38400, 0],
+        None => (38400, Some(0)),
     }
 }
 
@@ -28,10 +28,11 @@ impl Serial {
                 .timeout(Duration::from_secs(2))
                 .open()
         };
-        let speeds = speeds(speed);
-        let port = open(speeds[0]).or_else(|first| {
-            let later = speeds[1..].iter().find_map(|&speed| open(speed).ok());
-            later.ok_or(first)
+        let (usual, other) = speeds(speed);
+        let port = open(usual).or_else(|first| match other.map(open) {
+            Some(Ok(port)) => Ok(port),
+            // The first reason is the one that counts: the second try only leaves the speed alone.
+            Some(Err(_)) | None => Err(first),
         })?;
         Ok(Serial { port })
     }
@@ -98,7 +99,7 @@ impl Transport for Serial {
                 io::ErrorKind::UnexpectedEof,
                 "the serial port closed",
             )),
-            Ok(read) => Ok(Some(buffer[..read].to_vec())),
+            Ok(read) => Ok(Some(buffer.iter().take(read).copied().collect())),
             Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(None),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(Some(Vec::new())),
             Err(e) => Err(e),
@@ -117,8 +118,8 @@ mod tests {
 
     #[test]
     fn a_chosen_speed_is_not_replaced_by_another() {
-        assert_eq!(speeds(None), [38400, 0]);
-        assert_eq!(speeds(Some(115200)), [115200]);
+        assert_eq!(speeds(None), (38400, Some(0)));
+        assert_eq!(speeds(Some(115200)), (115200, None));
     }
 
     #[test]

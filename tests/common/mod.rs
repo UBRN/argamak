@@ -101,3 +101,71 @@ pub fn scratch(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+/// Numbers that look random and are the same in every run, so that a failure can be repeated.
+pub struct Dice(u64);
+
+impl Dice {
+    pub fn new(seed: u64) -> Dice {
+        Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    pub fn below(&mut self, end: usize) -> usize {
+        (self.next() >> 8) as usize % end.max(1)
+    }
+
+    /// True about `percent` times in a hundred.
+    pub fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    pub fn pick<'a, T: ?Sized>(&mut self, from: &[&'a T]) -> &'a T {
+        from[self.below(from.len())]
+    }
+
+    pub fn bytes(&mut self, most: usize) -> Vec<u8> {
+        let length = self.below(most + 1);
+        (0..length).map(|_| self.next() as u8).collect()
+    }
+
+    /// The same bytes with something lost, doubled, changed or put in.
+    pub fn damaged(&mut self, whole: &[u8]) -> Vec<u8> {
+        let mut bytes = whole.to_vec();
+        for _ in 0..=self.below(3) {
+            let at = self.below(bytes.len());
+            let end = (at + self.below(12)).min(bytes.len());
+            match self.below(6) {
+                0 => drop(bytes.drain(at..end)),
+                1 => bytes.truncate(at),
+                2 => {
+                    let again = bytes[at..end].to_vec();
+                    bytes.splice(at..at, again);
+                }
+                3 => {
+                    let noise = self.bytes(8);
+                    bytes.splice(at..end, noise);
+                }
+                4 => {
+                    // still the right kind of character, which gets further
+                    let digit = b"0123456789ABCDEF"[self.below(16)];
+                    if let Some(byte) = bytes[at..].iter_mut().find(|b| b.is_ascii_hexdigit()) {
+                        *byte = digit;
+                    }
+                }
+                _ => {
+                    let number =
+                        self.pick(&["-1", "0", "99999999999999999999", "null", "[]", "\"\""]);
+                    bytes.splice(at..end, number.bytes());
+                }
+            }
+        }
+        bytes
+    }
+}

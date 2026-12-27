@@ -74,10 +74,14 @@ impl Backup {
     }
 }
 
+fn has_too_many(backup: &Backup) -> bool {
+    backup.zones.len().saturating_add(backup.omitted.len()) > MAX_ZONES
+}
+
 /// The file's bytes, refused if `load` would not accept them.
 fn encode(backup: &Backup) -> Result<Vec<u8>, String> {
     let text = serde_json::to_vec_pretty(backup).map_err(|e| e.to_string())?;
-    if text.len() as u64 > MAX_FILE_BYTES || backup.zones.len() + backup.omitted.len() > MAX_ZONES {
+    if text.len() as u64 > MAX_FILE_BYTES || has_too_many(backup) {
         return Err("the backup would be too large to read back, so it was not written".into());
     }
     Ok(text)
@@ -99,7 +103,7 @@ pub fn load_backup(path: &Path) -> Result<Backup, String> {
     if backup.argamak_backup != FORMAT {
         return Err(bad("unknown backup format"));
     }
-    if backup.zones.len() + backup.omitted.len() > MAX_ZONES {
+    if has_too_many(&backup) {
         return Err(bad("too many zones"));
     }
     let shape = |c: char| if c.is_ascii_digit() { '0' } else { c };

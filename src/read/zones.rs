@@ -89,7 +89,7 @@ pub fn read_zones(
 ) -> Result<Zones, String> {
     let mut opened = plan.open(config, transport)?;
     let mut zones: Vec<ZoneReading> = Vec::new();
-    let mut characters = 0;
+    let mut characters = 0_usize;
     let mut rest = None;
     // At least one zone is read, so that going on always gets further.
     for &did in &opened.dids {
@@ -98,9 +98,13 @@ pub fn read_zones(
             rest = Some((did, reason));
             break;
         }
+        let Some(zone) = opened.file.zones.get(&did) else {
+            continue; // the plan holds only zones of this file
+        };
         let raw = opened.session.read(did);
-        let reading = present(opened.module, &opened.file.zones[&did], raw, show_identity);
-        characters += serde_json::to_string(&reading).map_or(0, |text| text.len());
+        let reading = present(opened.module, zone, raw, show_identity);
+        let length = serde_json::to_string(&reading).map_or(0, |text| text.len());
+        characters = length.saturating_add(characters);
         let full = opened
             .limit
             .characters

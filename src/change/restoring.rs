@@ -16,6 +16,11 @@ impl Workshop {
         Ok(list.into_iter().map(SnapshotView::new).collect())
     }
 
+    /// Snapshots that are there and cannot be used, because no good copy is left.
+    pub fn damaged_snapshots(&self) -> Result<Vec<String>, String> {
+        self.disk.damaged_snapshots().map_err(text)
+    }
+
     /// Compares a unit with a snapshot, shows every difference, and puts back what a person
     /// approves, zone by zone.
     pub fn restore(
@@ -98,6 +103,8 @@ impl Bench<'_> {
             let (view, snapshot_name) = steps.next()?;
             let typed = approve(view)?;
             let context = Context {
+                // It could be read a moment ago. If not now, this step and the rest are left, and the
+                // result says so.
                 now: now().ok()?,
                 snapshot_name,
                 ..first.clone()

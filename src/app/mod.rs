@@ -1,6 +1,14 @@
 //! The programs people and assistants use: the command line and the MCP server. Both call the same
 //! operations and give the same results.
 
+/// Adds one line to a text. A string always takes it, so there is no result to lose.
+macro_rules! say {
+    ($out:expr, $($text:tt)*) => {{
+        $out.push_str(&format!($($text)*));
+        $out.push('\n');
+    }};
+}
+
 mod args;
 mod change_text;
 mod changing;

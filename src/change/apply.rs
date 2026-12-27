@@ -115,7 +115,7 @@ fn prepare(
     let second = check_conditions(unit.conditions()?)?;
     let third = check_conditions(unit.conditions()?)?;
     let (low, high) = (first.min(second).min(third), first.max(second).max(third));
-    if high - low > MILLIVOLT_SPREAD {
+    if high.abs_diff(low) > MILLIVOLT_SPREAD {
         return Err(Refusal::Conditions(format!(
             "the supply voltage is not stable, it moved between {low} and {high} mV"
         )));

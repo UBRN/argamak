@@ -333,3 +333,28 @@ fn a_plan_file_cannot_send_control_codes_to_the_terminal() {
         "{seen:?}"
     );
 }
+
+#[test]
+fn a_snapshot_without_a_good_copy_is_named_in_the_list() {
+    let home = Home::new("damaged-list");
+    home.plan("on");
+    let list = home.json(&["restore"]);
+    let name = list["snapshots"][0]["snapshot"].as_str().unwrap();
+    for copy in ["first", "second"] {
+        let file = home
+            .0
+            .join("store")
+            .join(copy)
+            .join(format!("{name}.snapshot"));
+        std::fs::write(file, "damaged").unwrap();
+    }
+    let output = home.run(&["restore"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains(name) && text.contains("no good copy"),
+        "{text}"
+    );
+    let list = home.json(&["restore"]);
+    assert_eq!(list["snapshots"].as_array().unwrap().len(), 0);
+    assert_eq!(list["damaged"][0], name);
+}

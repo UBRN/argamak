@@ -91,7 +91,7 @@ pub mod bits {
     pub fn serialize<S: Serializer>(bits: &u64, s: S) -> Result<S::Ok, S::Error> {
         let bytes = bits.to_be_bytes();
         let first = bytes.iter().position(|b| *b != 0).unwrap_or(7);
-        s.serialize_str(&digits(&bytes[first..]))
+        s.serialize_str(&digits(bytes.get(first..).unwrap_or_default()))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {

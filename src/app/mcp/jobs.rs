@@ -25,10 +25,10 @@ const ZONE_CHARACTERS: usize = 40_000;
 
 /// Ends a long read on a signal, or when its time is used up.
 fn stop_in_time() -> Stop {
-    let until = Instant::now() + TIME_LIMIT;
+    let started = Instant::now();
     Box::new(move || match () {
         () if signals::received() => Some("the server is shutting down"),
-        () if Instant::now() >= until => Some("the time for one call is used up"),
+        () if started.elapsed() >= TIME_LIMIT => Some("the time for one call is used up"),
         () => None,
     })
 }
@@ -176,7 +176,7 @@ pub fn job(name: &str, arguments: Option<JsonObject>) -> Result<Job, ErrorData> 
     Ok(match name {
         "list_profiles" => {
             parse::<NoArguments>(arguments)?;
-            local_job(|start| answer(Ok(read::profiles(&start.config)), |_| false))
+            local_job(|start| answer(read::profiles(&start.config), |_| false))
         }
         "list_ports" => {
             parse::<NoArguments>(arguments)?;

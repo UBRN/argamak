@@ -104,7 +104,7 @@ pub fn diff(a: &Path, b: &Path, zones_dir: Option<&Path>) -> Result<Diff, String
     let (first, second) = (by_zone(a), by_zone(b));
     let all: BTreeSet<&String> = first.keys().chain(second.keys()).collect();
 
-    let mut compared = 0;
+    let mut compared = 0_usize;
     let mut changes = Vec::new();
     let mut not_compared = Vec::new();
     for zone in all {
@@ -143,7 +143,7 @@ pub fn diff(a: &Path, b: &Path, zones_dir: Option<&Path>) -> Result<Diff, String
                 continue;
             }
         };
-        compared += 1;
+        compared = compared.saturating_add(1);
         let (old, new) = (from_hex(&before), from_hex(&after));
         let (old, new) = (old.unwrap_or_default(), new.unwrap_or_default());
         if old == new {

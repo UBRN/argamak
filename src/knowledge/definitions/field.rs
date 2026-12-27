@@ -203,7 +203,7 @@ impl Field {
         let mask = self.mask.as_deref().and_then(mask_value);
         let mask = mask.filter(|mask| *mask != 0);
         let mask = mask.ok_or("the mask is not understood")?;
-        let width = (128 - mask.leading_zeros()).div_ceil(8) as usize;
+        let width = u128::BITS.saturating_sub(mask.leading_zeros()).div_ceil(8) as usize;
         let bytes = self.rest(data)?.get(..width);
         Ok((mask, bytes.ok_or(TOO_SHORT)?))
     }
@@ -293,11 +293,13 @@ impl Field {
         if self.signed {
             let field = mask >> mask.trailing_zeros();
             let bits = field.count_ones();
-            if field & (field + 1) != 0 || bits > 32 {
+            if field & field.wrapping_add(1) != 0 || bits > 32 {
                 return Err("a signed number needs up to 32 bits side by side".into());
             }
-            if code >= 1 << (bits - 1) {
-                code -= 1 << bits;
+            // The values from half of the range on stand for the negative ones.
+            let range = 1_i64.checked_shl(bits).unwrap_or(i64::MAX);
+            if code >= range / 2 {
+                code = code.saturating_sub(range);
             }
         }
         let mileage = kind == Some("mileage");
@@ -382,8 +384,8 @@ fn ascii(bytes: &[u8], padding: Option<u8>) -> Result<Value, String> {
     let end = bytes
         .iter()
         .rposition(|b| !matches!(b, 0x00 | 0xFF | b' ') && Some(*b) != padding)
-        .map_or(0, |last| last + 1);
-    let text = &bytes[..end];
+        .map_or(0, |last| last.saturating_add(1));
+    let text = bytes.get(..end).unwrap_or_default();
     if text.is_empty() {
         return Err("the text is empty".into());
     }
@@ -403,7 +405,10 @@ fn date(bytes: &[u8]) -> Result<Value, String> {
     let valid = |day: u8, month: u8| (1..=31).contains(&day) && (1..=12).contains(&month);
     let numbers =
         (valid(*day, *month) && *year < 30).then(|| format!("{day:02}.{month:02}.{year:02}"));
-    let decimal = |b: u8| (b >> 4 <= 9 && b & 0x0F <= 9).then_some((b >> 4) * 10 + (b & 0x0F));
+    let decimal = |b: u8| {
+        let (tens, ones) = (b >> 4, b & 0x0F);
+        (tens <= 9 && ones <= 9).then_some(tens.saturating_mul(10).saturating_add(ones))
+    };
     let digits = match (decimal(*day), decimal(*month), decimal(*year)) {
         (Some(d), Some(m), Some(_)) if valid(d, m) => {
             Some(format!("{day:02X}.{month:02X}.{year:02X}"))

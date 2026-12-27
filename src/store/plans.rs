@@ -20,13 +20,13 @@ impl Store {
     /// Keeps a plan as `wanted`, or with a number behind it when that name is taken. Gives the name.
     pub fn save_plan(&mut self, wanted: &str, plan: &Plan) -> Result<String, StoreError> {
         let mut name = wanted.to_owned();
-        let mut number = 1;
+        let mut number = 1_u32;
         let (dir, file) = loop {
             let (dir, file) = self.plan_file(&name)?;
             if !dir.join(&file).exists() {
                 break (dir, file);
             }
-            number += 1;
+            number = number.saturating_add(1);
             name = format!("{wanted}-{number}");
         };
         disk::directory(&dir)?;

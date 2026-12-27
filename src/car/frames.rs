@@ -30,7 +30,8 @@ impl Shape {
     pub(super) fn doubtful(&self, text: &str) -> BTreeMap<CanId, String> {
         let short = |line| {
             let (id, bytes) = frame(line, false).ok()?;
-            let exact = bytes.len() < 8 && bytes.len() == 1 + usize::from(bytes[0]);
+            let (&length, message) = bytes.split_first()?;
+            let exact = bytes.len() < 8 && message.len() == usize::from(length);
             let known = self.unfilled.contains(&id) || self.filled.contains(&id);
             (id.is_obd_answer() && exact && !known).then(|| (id, line.to_owned()))
         };
@@ -83,7 +84,7 @@ pub(super) fn pending_from(line: &str, extended: bool) -> Option<CanId> {
 pub(super) fn headerless(line: &str, service: u8) -> bool {
     let mut tokens = unprefixed(line).split_ascii_whitespace();
     let first = tokens.next().unwrap_or_default();
-    let positive = format!("{:02X}", service + 0x40);
+    let positive = format!("{:02X}", service.wrapping_add(0x40));
     let byte = |token: &str| token.len() == 2 && token.bytes().all(|b| b.is_ascii_hexdigit());
     first == "0:" || (first == positive || first == "7F") && tokens.all(byte)
 }
@@ -162,17 +163,18 @@ impl Sender {
             // A following frame: numbered, 7 bytes unless it is the last.
             2 => {
                 let long = self.long.as_mut().ok_or(ElmError::Truncated)?;
-                let wanted = (long.length - long.data.len()).min(7);
+                let wanted = long.length.saturating_sub(long.data.len()).min(7);
+                let used = wanted.saturating_add(1);
                 let in_order = low == usize::from(long.next);
                 let data = rest
                     .get(..wanted)
-                    .filter(|_| in_order && whole(frame.len(), 1 + wanted, may_cut));
+                    .filter(|_| in_order && whole(frame.len(), used, may_cut));
                 long.data.extend(data.ok_or(ElmError::Truncated)?);
-                long.next = (long.next + 1) % 16;
+                long.next = long.next.wrapping_add(1) % 16;
                 if long.data.len() == long.length {
                     self.messages.extend(self.long.take().map(|done| done.data));
                 }
-                return Ok(1 + wanted < frame.len());
+                return Ok(used < frame.len());
             }
             0 | 1 => return Err(ElmError::Truncated),
             _ => return Err(ElmError::Garbled),

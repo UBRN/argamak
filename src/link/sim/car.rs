@@ -76,8 +76,8 @@ impl Car {
         Ok(match reply {
             Reply::Now(reply) => adapter.frames(answers_as, &reply),
             Reply::Later(reply) => {
-                let wait = [0x7F, request[0], 0x78];
-                let [wait, reply] = [&wait[..], &reply].map(|m| adapter.frames(answers_as, m));
+                let wait = psa::refusal(&request, 0x78);
+                let [wait, reply] = [&wait, &reply].map(|m| adapter.frames(answers_as, m));
                 format!("{wait}\r{reply}")
             }
             Reply::Never => SILENCE.into(),
@@ -85,44 +85,46 @@ impl Car {
     }
 
     fn engine(&mut self, request: &[u8]) -> Option<Vec<u8>> {
-        self.reads += 1;
+        self.reads = self.reads.wrapping_add(1);
         // A value that moves a little, so that minimum and maximum differ.
         let step = (self.reads % 7) as u8;
+        let about = |value: u8| value.saturating_add(step);
         let data: Vec<u8> = match request {
             [0x01, pid] => match pid {
                 // 01 04 05 06 07 0B 0C 0D 0E 0F 11, then more in the next range
                 0x00 => vec![0x9E, 0x3E, 0x80, 0x01],
                 0x20 => vec![0x00, 0x00, 0x00, 0x01],
                 0x40 => vec![0x40, 0x00, 0x00, 0x00],
-                0x04 => vec![0x40 + step],
+                0x04 => vec![about(0x40)],
                 0x05 => vec![0x7B],
-                0x06 => vec![0x8A + step],
+                0x06 => vec![about(0x8A)],
                 0x07 => vec![0x93],
-                0x0B => vec![0x23 + step],
+                0x0B => vec![about(0x23)],
                 0x0C if self.engine_off => vec![0x00, 0x00],
-                0x0C => vec![0x0C, 0x80 + step * 8],
+                0x0C => vec![0x0C, 0x80 | step << 3],
                 0x0D => vec![0x00],
-                0x0E => vec![0x90 + step],
+                0x0E => vec![about(0x90)],
                 0x0F => vec![0x44],
                 0x11 => vec![0x22],
-                0x42 => vec![0x37, 0x78 + step],
+                0x42 => vec![0x37, about(0x78)],
                 _ => return None,
             },
             [0x03] => vec![0x01, 0x01, 0x71],
             [0x07] | [0x0A] => vec![0x00],
             _ => return None,
         };
-        let mut reply = vec![request[0] + 0x40];
-        reply.extend(request.get(1));
-        reply.extend(data);
-        Some(reply)
+        let (service, rest) = request.split_first()?;
+        Some([&[service.wrapping_add(0x40)], rest, &data].concat())
     }
 }
 
 fn request(command: &str) -> Option<Vec<u8>> {
-    let pairs = (0..command.len()).step_by(2);
+    let pairs = command.as_bytes().chunks(2).map(|pair| match pair {
+        [_, _] => std::str::from_utf8(pair).ok(),
+        _ => None,
+    });
     let bytes: Option<Vec<u8>> = pairs
-        .map(|i| u8::from_str_radix(command.get(i..i + 2)?, 16).ok())
+        .map(|pair| u8::from_str_radix(pair?, 16).ok())
         .collect();
     bytes.filter(|bytes| !bytes.is_empty())
 }

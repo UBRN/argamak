@@ -142,6 +142,9 @@ to contribute, and someone who knows Rust must find their way in an hour.
 - **Readable code.** A file has one subject and a short opening comment that says why it exists. Names say what a thing is in a
   car, not only in a protocol. Comments explain reasons. No file grows past what a person reads in one sitting, about 400 lines
   without tests. Public functions return errors a person can act on.
+- **No crash, no lost reason.** Whatever comes from an adapter, a car or a file ends in a result or in an error that says why
+  and what to do. `src/lib.rs` forbids the ways a program can break, and `tests/damage.rs` feeds it damaged replies and
+  files. If it breaks all the same, nothing more is sent, and an open change is found by `argamak recover`.
 - **Growth without edits in the middle.** A new link, brand or client is a new file plus one registration line. If a change needs
   edits in more than two layers, the boundary is wrong and is fixed first.
 

@@ -41,8 +41,9 @@ impl Never {
     }
 }
 
-pub fn never_changed() -> Vec<Never> {
-    parse(FILE).expect("the built-in file knowledge/never-changed.toml is valid")
+pub fn never_changed() -> Result<Vec<Never>, String> {
+    parse(FILE)
+        .map_err(|e| format!("the built-in file knowledge/never-changed.toml is not valid: {e}"))
 }
 
 pub(super) fn parse(text: &str) -> Result<Vec<Never>, toml::de::Error> {

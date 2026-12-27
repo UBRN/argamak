@@ -309,6 +309,7 @@ fn what_cannot_be_applied_is_refused() {
         json!({"mask": "11111111", "decimals": 1}),
         json!({"scale": 2}),
         json!({"signed": true}),
+        json!({"mask": "1".repeat(128), "signed": true}),
         json!({"mask": "10100000", "signed": true}),
         json!({"mask": "11111111", "scale": 2, "type": "mileage"}),
         json!({"byte": 1, "type": "int"}),

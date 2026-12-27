@@ -33,8 +33,8 @@ fn words(name: &str) -> Vec<String> {
             words.push(String::new());
             continue;
         }
-        let before = at.checked_sub(1).map(|i| characters[i]);
-        let after = characters.get(at + 1);
+        let before = at.checked_sub(1).and_then(|i| characters.get(i));
+        let after = characters.get(at.saturating_add(1));
         let boundary = before.is_some_and(|b| {
             (c.is_uppercase() && (b.is_lowercase() || b.is_numeric()))
                 || (c.is_uppercase() && b.is_uppercase() && after.is_some_and(|a| a.is_lowercase()))

@@ -71,7 +71,7 @@ pub fn plan_zones<'a>(
     let elsewhere = |name: &str| config.profile.modules.iter().any(|m| m.has_variant(name));
     let mut named = false;
     let mut notes = Vec::new();
-    let mut candidates: Vec<Candidate> = match &module.zone_file {
+    let candidates: Vec<Candidate> = match &module.zone_file {
         Some(name) => vec![load(None, name)],
         None if module.variants.is_empty() => {
             return Err(format!("module {} has no zone definitions", module.name));
@@ -104,7 +104,8 @@ pub fn plan_zones<'a>(
     }
     if candidates.iter().all(|c| c.file.is_err()) {
         // Then nothing can be decoded, whatever the unit turns out to be.
-        candidates.swap_remove(0).file?;
+        let first = candidates.into_iter().find_map(|c| c.file.err());
+        return Err(first.unwrap_or_else(|| not_defined(module)));
     }
     let zone = match zone {
         None => None,
@@ -184,7 +185,8 @@ impl<'a> ZonePlan<'a> {
             let raw = session.read(VARIANT_IDENTIFIER);
             let identified = identify_variant(module, identified_by.insert(raw));
             if self.named {
-                let named = &self.candidates[0].variant.map(|v| v.name.as_str());
+                let first = self.candidates.first().and_then(|c| c.variant);
+                let named = &first.map(|v| v.name.as_str());
                 match identified {
                     Ok(unit) if Some(unit.name.as_str()) != *named => session.notes.push(format!(
                         "WARNING: the unit identifies itself as {}, but {} was named; values may \
@@ -197,9 +199,10 @@ impl<'a> ZonePlan<'a> {
                 }
                 (0, "person")
             } else {
-                let found = identified.map(|unit| {
+                let found = identified.and_then(|unit| {
                     let same = |c: &Candidate| c.variant.is_some_and(|v| v.name == unit.name);
-                    self.candidates.iter().position(same).unwrap_or_default()
+                    let found = self.candidates.iter().position(same);
+                    found.ok_or_else(|| format!("there are no definitions for a {}", unit.name))
                 });
                 match found {
                     Ok(index) => (index, "identification"),
@@ -214,6 +217,9 @@ impl<'a> ZonePlan<'a> {
                 }
             }
         };
+        if index >= self.candidates.len() {
+            return Err(session.give_up(not_defined(module)));
+        }
         let chosen = self.candidates.swap_remove(index);
         let file = match chosen.file {
             Ok(file) => file,

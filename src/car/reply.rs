@@ -43,11 +43,12 @@ fn without_filler(mut message: Vec<u8>) -> Vec<u8> {
         return message;
     };
     // the service and the parameter come before the data
-    if let Some(&[first, ref rest @ ..]) = message.get(2 + end..)
+    let end = end.saturating_add(2);
+    if let Some(&[first, ref rest @ ..]) = message.get(end..)
         && FILLER.contains(&first)
         && rest.iter().all(|&byte| byte == first)
     {
-        message.truncate(2 + end);
+        message.truncate(end);
     }
     message
 }
@@ -56,18 +57,19 @@ fn without_filler(mut message: Vec<u8>) -> Vec<u8> {
 /// must belong to the request; "response pending" and "busy" may only come
 /// before it.
 pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmError> {
-    let service = sent[0];
+    let (&service, asked) = sent.split_first().ok_or(ElmError::Mismatch)?;
     // Bytes after the service that the unit repeats, and whether data must follow.
-    let (echo, needs_data) = match service {
-        0x01 => (&sent[1..2], true),
-        0x22 => (&sent[1..3], true),
-        0x19 => (&sent[1..2], true),
-        0x10 => (&sent[1..2], false),
+    let (repeated, needs_data) = match service {
+        0x01 | 0x19 => (1, true),
+        0x22 => (2, true),
+        0x10 => (1, false),
         // The seed must come with 03; nothing comes with 04.
-        0x27 => (&sent[1..2], sent[1] == 0x03),
-        0x2E => (&sent[1..3], false),
-        _ => (&sent[..0], false),
+        0x27 => (1, asked.first() == Some(&0x03)),
+        0x2E => (2, false),
+        _ => (0, false),
     };
+    let echo = asked.get(..repeated).ok_or(ElmError::Mismatch)?;
+    let positive = service.wrapping_add(0x40);
 
     let mut answer = None;
     let mut pending = false;
@@ -80,8 +82,8 @@ pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmEr
             [0x7F, about, 0x78] if about == service => pending = true,
             [0x7F, about, BUSY] if about == service => busy = true,
             [0x7F, about, code] if about == service => answer = Some(Err(ElmError::Negative(code))),
-            [first, ..] if first == service + 0x40 && message[1..].starts_with(echo) => {
-                if needs_data && message.len() == 1 + echo.len() {
+            [first, ref rest @ ..] if first == positive && rest.starts_with(echo) => {
+                if needs_data && rest.len() == echo.len() {
                     return Err(ElmError::Empty);
                 }
                 answer = Some(Ok(match service {
@@ -106,7 +108,7 @@ mod tests {
 
     fn run(request: Request, messages: &[&[u8]]) -> Result<Vec<u8>, ElmError> {
         match_reply(
-            request.bytes(),
+            &request.bytes(),
             messages.iter().map(|m| m.to_vec()).collect(),
         )
     }
@@ -138,6 +140,14 @@ mod tests {
         assert_eq!(run(did(), &[answer, answer]), Err(ElmError::Mismatch));
         let wait: &[u8] = &[0x7F, 0x22, 0x78];
         assert_eq!(run(did(), &[answer, wait]), Err(ElmError::Mismatch));
+    }
+
+    #[test]
+    fn a_request_that_is_cut_off_has_no_answer() {
+        for sent in [&[][..], &[0x22], &[0x22, 0xF1], &[0x01], &[0xFF]] {
+            let answer = match_reply(sent, vec![vec![0x62, 0xF1, 0x90, 0x41]]);
+            assert_eq!(answer, Err(ElmError::Mismatch), "{sent:02X?}");
+        }
     }
 
     #[test]

@@ -17,6 +17,10 @@ pub fn answer(seed: [u8; 4], key: u16) -> [u8; 4] {
 
 /// `x` is signed, and both `/` and `%` round toward zero, as they do in Rust. The result is
 /// never negative and always below `0x8000`.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "a and b are never zero, and a test goes through every x"
+)]
 fn transform(x: [u8; 2], (a, b, c): (i32, i32, i32)) -> u16 {
     let x = i32::from(i16::from_be_bytes(x));
     let mut r = (x % a) * c - (x / a) * b;

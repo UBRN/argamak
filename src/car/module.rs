@@ -188,7 +188,7 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
         }
         let session = if self.extended { "extended" } else { "default" };
         if reply.as_ref().is_err_and(nothing_from_module) {
-            self.silent += 1;
+            self.silent = self.silent.saturating_add(1);
         } else {
             self.answered = true;
             self.silent = 0;
@@ -227,7 +227,7 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
 
     /// Asks for the extended session. True when the module is in it.
     fn open_extended(&mut self) -> bool {
-        self.session_requests += 1;
+        self.session_requests = self.session_requests.saturating_add(1);
         if self.extended {
             self.notes
                 .push("the module left the extended session; it was asked for again".into());
@@ -258,7 +258,14 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
         Raw {
             did,
             session,
-            data: reply.map(|message| message[3..].to_vec()),
+            data: reply.and_then(|message| {
+                // the service and the identifier come before the data
+                let data = message.get(3..).map(<[u8]>::to_vec);
+                data.ok_or_else(|| Unread {
+                    reason: ElmError::Truncated.to_string(),
+                    error: Some(ElmError::Truncated),
+                })
+            }),
         }
     }
 
@@ -268,7 +275,8 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
         self.address(EVERY_UNIT, ENGINE)?;
         let reply = self.elm.request_from(ENGINE, &Request::current_data(pid));
         self.address(self.tx, self.rx)?;
-        reply.map(|message| message[2..].to_vec())
+        let data = |message: Vec<u8>| message.get(2..).map(<[u8]>::to_vec);
+        data(reply?).ok_or(ElmError::Truncated)
     }
 
     fn address(&mut self, to: CanId, from: CanId) -> Result<(), ElmError> {

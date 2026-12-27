@@ -10,6 +10,32 @@
 //! `knowledge` (what is known about cars) and `store` (what is kept on disk) are used from above and
 //! know nothing about links. `common` holds words that every layer shares.
 
+// No input may crash the program: whatever can go wrong is an error with a reason, and none is
+// dropped without a word. Where arithmetic is proven safe, `expect` says why; tests/layers.rs finds
+// every other exception.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::exit,
+        clippy::expect_used,
+        clippy::get_unwrap,
+        clippy::indexing_slicing,
+        clippy::let_underscore_must_use,
+        clippy::panic,
+        clippy::panic_in_result_fn,
+        clippy::print_stderr,
+        clippy::print_stdout,
+        clippy::string_slice,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unused_result_ok,
+        clippy::unwrap_in_result,
+        clippy::unwrap_used
+    )
+)]
+
 pub mod app;
 pub mod car;
 pub mod change;

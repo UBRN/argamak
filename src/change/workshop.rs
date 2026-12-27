@@ -88,7 +88,10 @@ impl Workshop {
         }
         let link = (self.links)()?;
         let mut unit = ModuleUnit::open(&config, link, module)?;
-        let rules = Rules::of(&config.profile, module, unit.variant);
+        let rules = match Rules::of(&config.profile, module, unit.variant) {
+            Ok(rules) => rules,
+            Err(reason) => return Err(give_up(unit, reason)),
+        };
         let zones_dir = config.zones_dir.as_deref();
         let definitions =
             zones_dir.map(|dir| zone_file(Some(dir), module, &unit.variant.zone_file));
@@ -163,17 +166,18 @@ impl Workshop {
         let typed = approve(&view).ok_or(NOTHING_TYPED)?;
         let unit = (plan.unit.profile.as_str(), plan.unit.module.as_str());
         // Written first, so that a run that is killed leaves a line too.
-        self.log("apply", &plan, STARTED);
+        let early = self.log("apply", &plan, STARTED);
         let worked = self.at_unit(unit, |bench| {
             let context = bench.context()?;
             let (unit, rules) = (&mut bench.unit, &bench.rules);
             Ok(apply(unit, bench.disk, rules, &context, &plan, &typed))
         });
         let (applied, notes) = worked.map_err(|reason| {
-            let notes = self.log("apply", &plan, NOTHING_SENT);
-            with_notes(reason, notes)
+            let late = self.log("apply", &plan, NOTHING_SENT);
+            with_notes(reason, [early.clone(), late].concat())
         })?;
-        let notes = [notes, self.log("apply", &plan, outcome_word(&applied))].concat();
+        let late = self.log("apply", &plan, outcome_word(&applied));
+        let notes = [notes, early, late].concat();
         finished(name, &plan, applied, notes)
     }
 
@@ -205,6 +209,7 @@ impl Workshop {
 
     /// Adds the attempt to the log. A log that cannot be written does not undo what happened, so it
     /// is a note.
+    #[must_use]
     pub(super) fn log(
         &mut self,
         action: &'static str,
@@ -212,6 +217,7 @@ impl Workshop {
         outcome: &'static str,
     ) -> Vec<String> {
         let attempt = Attempt {
+            // A clock that cannot be read is no reason to leave the attempt out; 0 shows it.
             at: now().unwrap_or_default(),
             action,
             simulated: plan.simulated,

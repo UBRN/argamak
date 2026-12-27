@@ -180,7 +180,7 @@ impl PsaUnit {
             return Reply::Now(refusal(request, OUT_OF_RANGE));
         };
         if zone == SUPPLY_VOLTAGE {
-            data[1] ^= 0x01;
+            data.iter_mut().skip(1).for_each(|byte| *byte ^= 0x01);
         }
         let reply = self::zone(request, data);
         match zone {
@@ -194,7 +194,7 @@ impl PsaUnit {
             return refusal(&[0x27], TOO_MANY_ANSWERS);
         }
         // Another one each time, as on a car.
-        self.seeds += 1;
+        self.seeds = self.seeds.wrapping_add(1);
         let seed = self.seeds.wrapping_mul(0x9E37_79B1).to_be_bytes();
         self.seed = Some(seed);
         [&[0x67, 0x03], &seed[..]].concat()
@@ -208,7 +208,7 @@ impl PsaUnit {
             self.unlocked = Some(Instant::now());
             return vec![0x67, 0x04];
         }
-        self.wrong_answers += 1;
+        self.wrong_answers = self.wrong_answers.saturating_add(1);
         refusal(request, WRONG_ANSWER)
     }
 
@@ -221,7 +221,7 @@ impl PsaUnit {
         }
         self.zones.insert(zone, data.to_vec());
         self.written = Some((zone, data.to_vec()));
-        vec![0x6E, request[1], request[2]]
+        [&[0x6E], &zone.to_be_bytes()[..]].concat()
     }
 
     fn takes(&self, zone: u16, data: &[u8]) -> Result<(), u8> {
@@ -235,13 +235,13 @@ impl PsaUnit {
     }
 }
 
-fn refusal(request: &[u8], code: u8) -> Vec<u8> {
-    vec![0x7F, request[0], code]
+pub(super) fn refusal(request: &[u8], code: u8) -> Vec<u8> {
+    vec![0x7F, request.first().copied().unwrap_or_default(), code]
 }
 
 /// The positive reply to a request for one zone.
 pub(super) fn zone(request: &[u8], data: &[u8]) -> Vec<u8> {
-    [&[0x62], &request[1..], data].concat()
+    [&[0x62], request.get(1..).unwrap_or_default(), data].concat()
 }
 
 /// Reply to 19 02: all status bits are reported.
@@ -260,6 +260,10 @@ pub(super) fn other(request: &[u8]) -> Vec<u8> {
 
 /// The published PSA answer to a seed. Written apart from the one the program sends, and without
 /// signed division, so that a mistake in either is seen.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "numbers of 16 bits in 64, divided by constants that are not zero"
+)]
 fn right_answer(seed: [u8; 4], key: u16) -> [u8; 4] {
     let mix = |x: u16, (a, b, c): (i64, i64, i64)| -> u16 {
         let size = i64::from((x as i16).unsigned_abs());

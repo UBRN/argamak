@@ -249,3 +249,27 @@ fn only_the_simulator_takes_changes() {
     let sealed: Vec<&str> = link.matches("Sealed for ").collect();
     assert!(sealed.len() == 1 && link.contains("Sealed for crate::link::sim::Simulator {}"));
 }
+
+/// `src/lib.rs` forbids what can crash. An exception has to be `expect` with a reason, for arithmetic
+/// that is proven, and nothing else.
+#[test]
+fn nothing_opts_out_of_the_rule_against_crashes() {
+    let library = std::fs::read_to_string(source().join("lib.rs")).unwrap();
+    for lint in [
+        "unwrap_used",
+        "expect_used",
+        "panic",
+        "indexing_slicing",
+        "unreachable",
+    ] {
+        assert!(library.contains(&format!("clippy::{lint}")), "{lint}");
+    }
+    for file in files(&source()) {
+        let text = program(&file).split_whitespace().collect::<String>();
+        assert!(!text.contains("allow("), "{}", file.display());
+        for part in text.split("[expect(").skip(1) {
+            let reasoned = part.starts_with("clippy::arithmetic_side_effects,reason=\"");
+            assert!(reasoned, "{}", file.display());
+        }
+    }
+}

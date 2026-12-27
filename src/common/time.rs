@@ -10,6 +10,10 @@ pub fn now() -> Result<u64, String> {
 }
 
 /// Year, month and day of a day number counted from 1970-01-01.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "a day number from any u64 of seconds is far below what could overflow"
+)]
 fn date(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

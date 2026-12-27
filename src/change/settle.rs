@@ -35,18 +35,19 @@ impl Workshop {
             return Err(Refusal::Phrase(phrase).to_string());
         }
         let unit = (open.unit.profile.as_str(), open.unit.module.as_str());
-        self.log("recover", &open, STARTED);
+        let early = self.log("recover", &open, STARTED);
         let worked = self.at_unit(unit, |bench| {
             let context = bench.context()?;
             let unit = &mut bench.unit;
             Ok(recover(unit, bench.disk, &bench.rules, &context, accepted))
         });
         let (settled, mut notes) = worked.map_err(|reason| {
-            let notes = self.log("recover", &open, "not settled");
-            with_notes(reason, notes)
+            let late = self.log("recover", &open, "not settled");
+            with_notes(reason, [early.clone(), late].concat())
         })?;
         let settled =
             settled.and_then(|outcome| outcome.ok_or(Failure::Unsettled(Refusal::NothingOpen)));
+        notes.extend(early);
         notes.extend(self.log("recover", &open, outcome_word(&settled)));
         self.looked = match &settled {
             Err(Failure::Ended(outcome)) => Some((**outcome).clone()),
@@ -71,16 +72,15 @@ impl Workshop {
         }
     }
 
-    /// Closes such a change without proof, on the word of a person.
-    pub fn close_unknown(&mut self, typed: &str) -> Result<(), String> {
+    /// Closes such a change without proof, on the word of a person. Gives what else they have to know.
+    pub fn close_unknown(&mut self, typed: &str) -> Result<Vec<String>, String> {
         let open = self.disk.open_change().map_err(text)?;
         let (Some(open), Some(looked)) = (open, &self.looked) else {
             return Err(Refusal::NotLookedAt.to_string());
         };
         close_unknown(&mut self.disk, looked, typed).map_err(text)?;
         self.looked = None;
-        self.log("close", &open, view::state_word(ChangeState::ClosedUnknown));
-        Ok(())
+        Ok(self.log("close", &open, view::state_word(ChangeState::ClosedUnknown)))
     }
 
     pub fn damaged_lines(&self) -> Result<usize, String> {

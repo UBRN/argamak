@@ -193,7 +193,7 @@ fn definition_files(module: &Module) -> BTreeSet<&str> {
 /// The lines of the never-changed list that count for a module: its own, and those of every module
 /// that is read with the same definitions, because a zone is the same thing there.
 fn never_for<'a>(profile: &Profile, module: &Module, never: &'a [Never]) -> Vec<&'a Never> {
-    let known = all();
+    let known = all().unwrap();
     let same_definitions = |line: &Never| {
         let named = known.iter().find(|p| p.id == line.profile);
         let named = named.and_then(|p| p.module(&line.module).ok());
@@ -381,9 +381,9 @@ fn problems(path: &str, profile: &Profile, never: &[Never]) -> Vec<String> {
 
 #[test]
 fn every_built_in_file_keeps_the_rules() {
-    let never = never_changed();
+    let never = never_changed().unwrap();
     assert!(FILES.len() >= 3, "the build script found the files");
-    for ((path, _), profile) in FILES.iter().zip(all()) {
+    for ((path, _), profile) in FILES.iter().zip(all().unwrap()) {
         assert_eq!(problems(path, &profile, &never), [""; 0], "{path}");
     }
     for one in &never {
@@ -469,7 +469,7 @@ fn judged_at(path: &str, text: &str) -> Vec<String> {
 }
 
 fn judged_with(path: &str, text: &str, lines: &str) -> Vec<String> {
-    let mut never = never_changed();
+    let mut never = never_changed().unwrap();
     match never::parse(lines) {
         Ok(lines) => never.extend(lines),
         Err(e) => return vec![e.message().to_owned()],

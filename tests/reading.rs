@@ -455,3 +455,72 @@ fn a_silent_volvo_is_told_about_29_bit_not_the_ignition_alone() {
     assert!(!error.contains("or the ignition is off"), "{error}");
     assert!(!error.contains("Possible causes"), "{error}");
 }
+
+// ---- reasons that must not get lost --------------------------------------------------
+
+#[test]
+fn a_value_that_was_never_asked_for_keeps_its_own_reason() {
+    let faulty = [("0140", "7E8 06 41 40 40 00"), ("010C", "NO DATA")];
+    let names = names(&["rpm", "control_module_voltage"]);
+    let live = read::live(&psa(), car(&faulty), &names, 9).unwrap();
+    let [rpm, voltage] = &live.readings[..] else {
+        panic!("two readings");
+    };
+    let reason = |one: &read::Reading| one.reason.clone().unwrap();
+    assert!(reason(rpm).contains("stopped answering"), "{}", reason(rpm));
+    let why = reason(voltage);
+    assert!(why.contains("cannot tell whether it is supported"), "{why}");
+    // and what was wrong with the list, not only that there is none
+    assert!(why.contains("cut off"), "{why}");
+}
+
+#[test]
+fn a_place_that_cannot_be_read_is_named_when_a_definition_file_is_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("closed-zones");
+    let closed = dir.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+    let config = Config {
+        zones_dir: Some(dir.clone()),
+        ..psa()
+    };
+    let error = read::plan_zones(&config, "bsi", None).err().unwrap();
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
+    assert!(
+        error.contains("not found") && error.contains("could not be read"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A car behind a program that breaks at one command.
+struct Breaking(Box<Simulator>, &'static str);
+
+impl argamak::link::Transport for Breaking {
+    fn send(&mut self, line: &argamak::link::Line) -> std::io::Result<()> {
+        self.0.send(line)?;
+        assert_ne!(line.text(), self.1, "a mistake in the program");
+        Ok(())
+    }
+    fn receive(&mut self, timeout: std::time::Duration) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.receive(timeout)
+    }
+    fn source(&self) -> argamak::common::Source {
+        self.0.source()
+    }
+}
+
+#[test]
+fn nothing_more_is_sent_after_a_mistake_in_the_program() {
+    // The second zone after the extended session was opened.
+    let car = car(&[]);
+    let log = car.log();
+    let car = Box::new(Breaking(car, "22B002"));
+    let broken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        common::read_zones(&psa(), car, "bsi", None)
+    }));
+    assert!(broken.is_err());
+    assert_eq!(times(&log, "1003"), 1);
+    assert_eq!(log.lock().unwrap().last().unwrap(), "22B002");
+}

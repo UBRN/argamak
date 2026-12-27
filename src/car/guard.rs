@@ -4,76 +4,102 @@
 /// confirmed, that is stored (08).
 pub const FAULT_MASK: u8 = 0x09;
 
-/// A request that passed the guard. The bytes are private: `new` is the only way in.
+/// A request that passed the guard. What it can be is written down in [`Allowed`] and nowhere else,
+/// so there is no way to make another one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request(Vec<u8>);
+pub struct Request(Allowed);
+
+/// The allowlist. It holds only what an operation uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Allowed {
+    StoredCodes,
+    PendingCodes,
+    PermanentCodes,
+    /// Current data, one parameter at a time.
+    CurrentData(u8),
+    /// One data identifier.
+    Identifier(u16),
+    /// Fault codes of one module that are active now or stored.
+    ModuleCodes,
+    DefaultSession,
+    ExtendedSession,
+}
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("refused by the read-only guard")]
 pub struct Refused;
 
 impl Request {
-    /// The allowlist. It holds only what an operation uses.
+    /// Takes bytes only when they are one of the allowed requests.
     pub fn new(bytes: &[u8]) -> Result<Request, Refused> {
-        let allowed = matches!(
-            bytes,
-            // stored, pending and permanent fault codes
-            [0x03 | 0x07 | 0x0A]
-                // current data, one parameter at a time
-                | [0x01, _]
-                // read one data identifier
-                | [0x22, _, _]
-                // fault codes of one module that are active now or stored
-                | [0x19, 0x02, FAULT_MASK]
-                // default or extended session
-                | [0x10, 0x01 | 0x03]
-        );
-        if allowed {
-            Ok(Request(bytes.to_vec()))
-        } else {
-            Err(Refused)
-        }
-    }
-
-    fn known(bytes: &[u8]) -> Request {
-        Request::new(bytes).expect("a fixed request shape is on the allowlist")
+        Ok(Request(match *bytes {
+            [0x03] => Allowed::StoredCodes,
+            [0x07] => Allowed::PendingCodes,
+            [0x0A] => Allowed::PermanentCodes,
+            [0x01, pid] => Allowed::CurrentData(pid),
+            [0x22, high, low] => Allowed::Identifier(u16::from_be_bytes([high, low])),
+            [0x19, 0x02, FAULT_MASK] => Allowed::ModuleCodes,
+            [0x10, 0x01] => Allowed::DefaultSession,
+            [0x10, 0x03] => Allowed::ExtendedSession,
+            _ => return Err(Refused),
+        }))
     }
 
     pub fn current_data(pid: u8) -> Request {
-        Request::known(&[0x01, pid])
+        Request(Allowed::CurrentData(pid))
     }
 
     pub fn stored_codes() -> Request {
-        Request::known(&[0x03])
+        Request(Allowed::StoredCodes)
     }
 
     pub fn pending_codes() -> Request {
-        Request::known(&[0x07])
+        Request(Allowed::PendingCodes)
     }
 
     pub fn permanent_codes() -> Request {
-        Request::known(&[0x0A])
+        Request(Allowed::PermanentCodes)
     }
 
     pub fn read_identifier(did: u16) -> Request {
-        let [high, low] = did.to_be_bytes();
-        Request::known(&[0x22, high, low])
+        Request(Allowed::Identifier(did))
     }
 
     pub fn module_codes() -> Request {
-        Request::known(&[0x19, 0x02, FAULT_MASK])
+        Request(Allowed::ModuleCodes)
     }
 
     pub fn default_session() -> Request {
-        Request::known(&[0x10, 0x01])
+        Request(Allowed::DefaultSession)
     }
 
     pub fn extended_session() -> Request {
-        Request::known(&[0x10, 0x03])
+        Request(Allowed::ExtendedSession)
     }
 
-    pub fn bytes(&self) -> &[u8] {
-        &self.0
+    pub fn service(&self) -> u8 {
+        match self.0 {
+            Allowed::StoredCodes => 0x03,
+            Allowed::PendingCodes => 0x07,
+            Allowed::PermanentCodes => 0x0A,
+            Allowed::CurrentData(_) => 0x01,
+            Allowed::Identifier(_) => 0x22,
+            Allowed::ModuleCodes => 0x19,
+            Allowed::DefaultSession | Allowed::ExtendedSession => 0x10,
+        }
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![self.service()];
+        match self.0 {
+            Allowed::StoredCodes | Allowed::PendingCodes | Allowed::PermanentCodes => {}
+            Allowed::CurrentData(pid) => bytes.push(pid),
+            Allowed::Identifier(did) => bytes.extend(did.to_be_bytes()),
+            Allowed::ModuleCodes => bytes.extend([0x02, FAULT_MASK]),
+            Allowed::DefaultSession => bytes.push(0x01),
+            Allowed::ExtendedSession => bytes.push(0x03),
+        }
+        bytes
     }
 }
 
@@ -103,6 +129,25 @@ mod tests {
         }
         let allowed = [0x01, 0x03, 0x07, 0x0A, 0x10, 0x19, 0x22];
         assert_eq!(passed, BTreeSet::from(allowed));
+    }
+
+    /// What is sent is what was let in, and what the program makes itself is let in too.
+    #[test]
+    fn a_request_is_sent_as_the_bytes_that_passed() {
+        for request in [
+            Request::stored_codes(),
+            Request::pending_codes(),
+            Request::permanent_codes(),
+            Request::current_data(0x0C),
+            Request::read_identifier(0xF190),
+            Request::module_codes(),
+            Request::default_session(),
+            Request::extended_session(),
+        ] {
+            let bytes = request.bytes();
+            assert_eq!(bytes[0], request.service());
+            assert_eq!(Request::new(&bytes), Ok(request), "{bytes:02X?}");
+        }
     }
 
     #[test]

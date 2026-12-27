@@ -29,7 +29,12 @@ pub fn from_hex(text: &str) -> Option<Vec<u8>> {
 
 /// The two bytes of a fault code as workshops write them: "P0171".
 pub fn fault_code(high: u8, low: u8) -> String {
-    let letter = ['P', 'C', 'B', 'U'][usize::from(high >> 6)];
+    let letter = match high >> 6 {
+        0 => 'P',
+        1 => 'C',
+        2 => 'B',
+        _ => 'U',
+    };
     format!("{letter}{}{:X}{low:02X}", (high >> 4) & 0x3, high & 0xF)
 }
 

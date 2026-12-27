@@ -56,10 +56,12 @@ fn run<T: Send + 'static>(
     let (done, result) = sync_channel(1);
     runtime.spawn(async move {
         let outcome = tokio::time::timeout(limit, call).await;
-        let _ = done.send(outcome);
+        if done.send(outcome).is_err() {
+            // The caller has stopped waiting and has already said so.
+        }
     });
     // A call that blocks its thread would not be stopped by the timeout above.
-    match result.recv_timeout(limit + Duration::from_secs(1)) {
+    match result.recv_timeout(limit.saturating_add(Duration::from_secs(1))) {
         Ok(Ok(outcome)) => outcome.map_err(describe),
         _ => Err("Bluetooth did not answer in time".into()),
     }
@@ -228,10 +230,13 @@ impl Radio for Btle {
 
     fn disconnect(&mut self) {
         if let Some(peripheral) = self.connected.take() {
-            // Nothing can be done about a link that will not close.
-            let _ = run(&self.runtime, WRITE, async move {
+            let closed = run(&self.runtime, WRITE, async move {
                 peripheral.disconnect().await
             });
+            if closed.is_err() {
+                // Nothing can be done about a link that will not close. The system closes it when the
+                // program ends, and whatever was read before is whole.
+            }
         }
     }
 }

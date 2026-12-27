@@ -3,6 +3,7 @@
 
 use crate::knowledge::{Choice, Field};
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 /// Why a value is not decoded or a change is not made.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -85,7 +86,9 @@ fn check_field(field: &Field) -> Result<(), Unfit> {
     if mask == 0 {
         return Err(Unfit::EmptyMask);
     }
-    if mask > u64::MAX >> (64 - 8 * width) {
+    // A shift by all 64 bits gives nothing, and then nothing is left over either.
+    let bits = u32::try_from(width).unwrap_or(u32::MAX).saturating_mul(8);
+    if mask.checked_shr(bits).is_some_and(|beyond| beyond != 0) {
         return Err(Unfit::MaskTooWide { mask, width });
     }
     // Sets, not a scan of the earlier choices: definitions come from outside files and every
@@ -105,9 +108,15 @@ fn check_field(field: &Field) -> Result<(), Unfit> {
     Ok(())
 }
 
+/// Where the field's bytes are in its zone.
+fn span(field: &Field) -> Range<usize> {
+    field.first..field.first.saturating_add(field.width)
+}
+
 /// The field's bytes as one big endian number. The caller has checked field and length.
 fn value(field: &Field, bytes: &[u8]) -> u64 {
-    bytes[field.first..field.first + field.width]
+    let bytes = bytes.get(span(field)).unwrap_or_default();
+    bytes
         .iter()
         .fold(0, |value, &byte| value << 8 | u64::from(byte))
 }
@@ -115,8 +124,11 @@ fn value(field: &Field, bytes: &[u8]) -> u64 {
 fn with_bits(field: &Field, old: &[u8], bits: u64) -> Vec<u8> {
     let value = value(field, old) & !field.mask | bits;
     let mut new = old.to_vec();
-    new[field.first..field.first + field.width]
-        .copy_from_slice(&value.to_be_bytes()[8 - field.width..]);
+    let place = new.get_mut(span(field)).unwrap_or_default();
+    // From the last byte on, because the number has eight bytes and the field may have fewer.
+    for (byte, wanted) in place.iter_mut().rev().zip(value.to_le_bytes()) {
+        *byte = wanted;
+    }
     new
 }
 
@@ -129,9 +141,10 @@ fn check_result(field: &Field, old: &[u8], rebuilt: &[u8], new: &[u8]) -> Result
     if new == old {
         return Err(Unfit::Unchanged);
     }
-    let span = field.first..field.first + field.width;
+    let span = span(field);
+    let mut pairs = old.iter().zip(new).enumerate();
     let same_outside = new.len() == old.len()
-        && (0..old.len()).all(|index| span.contains(&index) || new[index] == old[index]);
+        && pairs.all(|(index, (old, new))| span.contains(&index) || new == old);
     if !same_outside || (value(field, old) ^ value(field, new)) & !field.mask != 0 {
         return Err(Unfit::ChangesOtherBits);
     }

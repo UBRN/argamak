@@ -1,6 +1,7 @@
 //! The `argamak` command line: checks the arguments, runs one operation, prints one result.
 
 use super::args::{Cli, Command};
+use super::terminal::aside;
 use super::{Start, change_text, changing, mcp, text};
 use crate::car::Config;
 use crate::common::{Source, clean};
@@ -9,6 +10,8 @@ use crate::link::Target;
 use crate::read;
 use clap::Parser;
 use serde::Serialize;
+use std::io::{self, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -41,7 +44,7 @@ fn run(cli: Cli) -> Result<bool, String> {
     };
     let json = cli.json;
     match cli.command {
-        Command::Profiles => print(json, &read::profiles(&config), text::profiles),
+        Command::Profiles => print(json, &read::profiles(&config)?, text::profiles),
         Command::Ports { scan } => print(json, &read::ports(&config, scan)?, text::ports),
         Command::Status => print(
             json,
@@ -125,15 +128,15 @@ fn run(cli: Cli) -> Result<bool, String> {
             let mut open = || {
                 let link = config.target.open();
                 if let Some(reason) = link.as_ref().err().filter(|_| opened) {
-                    eprintln!("not in the report: {}", clean(reason));
+                    aside(&format!("not in the report: {}\n", clean(reason)));
                 }
                 opened = true;
                 link
             };
             let report = read::test_report(&config, about, &module, &mut open)?;
-            eprintln!(
+            aside(
                 "Read the text before you post it: no VIN, plate, serial number or name belongs in it. \
-                 Argamak looks for a VIN only."
+                 Argamak looks for a VIN only.\n",
             );
             print(json, &report, text::report)
         }
@@ -151,9 +154,47 @@ pub(super) fn print<T: Serialize>(
     if json {
         out = serde_json::to_string_pretty(value).map_err(|e| e.to_string())? + "\n";
     }
-    // A closed pipe, as with `| head`, is not a failure.
-    let _ = std::io::Write::write_all(&mut std::io::stdout(), out.as_bytes());
+    let mut stdout = std::io::stdout();
+    let printed = stdout
+        .write_all(out.as_bytes())
+        .and_then(|()| stdout.flush());
+    received(printed)?;
     Ok(complete)
+}
+
+/// Whether the result reached whoever wanted it. A closed pipe, as with `| head`, is not a failure: the
+/// reader had enough.
+fn received(printed: io::Result<()>) -> Result<(), String> {
+    match printed {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(format!(
+            "the result could not be written: {e}. What was asked for was done, but the output is not \
+             whole"
+        )),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+/// Runs the command. A mistake in the program itself ends as an error like any other: nothing more is
+/// sent, because the connection is dropped on the way out and dropping one sends nothing to the car.
+fn guarded(command: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+    panic::catch_unwind(AssertUnwindSafe(command)).unwrap_or_else(|_| {
+        Err(
+            "argamak stopped because of a mistake in the program, not in the car. Nothing more was sent. \
+             If a change of a setting was under way, run `argamak recover`; it finds out how that ended. \
+             Please report this with the place named above"
+                .into(),
+        )
+    })
+}
+
+/// Says where the program broke. What it was working on is left out: that can be data from the car.
+fn name_the_place_of_a_mistake() {
+    panic::set_hook(Box::new(|broken| {
+        let place = broken.location().map(ToString::to_string);
+        let place = place.unwrap_or_else(|| "an unknown place".into());
+        let version = env!("CARGO_PKG_VERSION");
+        aside(&format!("mistake in argamak {version} at {place}\n"));
+    }));
 }
 
 /// The error as the MCP tools give it.
@@ -165,27 +206,49 @@ struct Failure<'a> {
 
 /// Runs the program and gives its exit status.
 pub fn main() -> ExitCode {
+    name_the_place_of_a_mistake();
     let cli = Cli::parse();
     // Under `mcp`, stdout carries the protocol and nothing else.
     let json = cli.json && !matches!(cli.command, Command::Mcp);
     let source = target(&cli).source();
-    match run(cli) {
+    match guarded(|| run(cli)) {
         Ok(true) => ExitCode::SUCCESS,
         // Part of what was asked for could not be read; the output says which.
         // Not 2, which the argument parser uses for a usage mistake.
         Ok(false) => ExitCode::from(3),
         Err(error) => {
             let error = clean(&error);
-            if json {
-                let failure = Failure {
-                    source,
-                    error: &error,
-                };
-                let _ = print(true, &failure, |_| (String::new(), false));
-            } else {
-                eprintln!("error: {error}");
+            let failure = Failure {
+                source,
+                error: &error,
+            };
+            // Where the JSON cannot be written, a person is told in words.
+            if !json || print(true, &failure, |_| (String::new(), false)).is_err() {
+                aside(&format!("error: {error}\n"));
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mistake_in_the_program_is_an_error_that_quotes_nothing() {
+        let error = guarded(|| panic!("SECRET")).unwrap_err();
+        assert!(
+            error.contains("recover") && !error.contains("SECRET"),
+            "{error}"
+        );
+        assert_eq!(guarded(|| Ok(true)), Ok(true));
+    }
+
+    #[test]
+    fn a_result_that_was_not_written_is_no_success() {
+        assert!(received(Ok(())).is_ok());
+        assert!(received(Err(io::ErrorKind::BrokenPipe.into())).is_ok());
+        assert!(received(Err(io::ErrorKind::StorageFull.into())).is_err());
     }
 }

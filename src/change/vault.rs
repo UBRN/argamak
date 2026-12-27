@@ -61,6 +61,11 @@ impl Disk {
         self.store.list().map_err(failed)
     }
 
+    /// The names of those that have no good copy left.
+    pub fn damaged_snapshots(&self) -> Result<Vec<String>, VaultError> {
+        self.store.damaged().map_err(failed)
+    }
+
     /// Gives the name the plan was kept as.
     pub fn save_plan(&mut self, wanted: &str, plan: &Plan) -> Result<String, VaultError> {
         self.store.save_plan(wanted, plan).map_err(failed)

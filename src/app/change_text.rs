@@ -4,13 +4,14 @@ use super::text::notes;
 use crate::change::{Applied, OpenChange, PlanView, Restored, SnapshotView};
 use crate::common::{Source, clean};
 use serde::Serialize;
-use std::fmt::Write as _;
 
 /// The snapshots of the store.
 #[derive(Serialize)]
 pub struct Snapshots {
     pub source: Source,
     pub snapshots: Vec<SnapshotView>,
+    /// Names of snapshots that are there and cannot be used.
+    pub damaged: Vec<String>,
 }
 
 /// How `recover` ended.
@@ -25,7 +26,7 @@ pub struct Settled {
 }
 
 fn change(out: &mut String, plan: &PlanView) {
-    let _ = writeln!(
+    say!(
         out,
         "zone {}, {}: {} -> {}\nbytes: {} -> {}",
         plan.zone,
@@ -45,7 +46,7 @@ pub fn before(plan: &PlanView) -> String {
         clean(&plan.module)
     );
     change(&mut out, plan);
-    let _ = writeln!(out, "the plan expires at {}", plan.expires);
+    say!(out, "the plan expires at {}", plan.expires);
     out
 }
 
@@ -57,18 +58,19 @@ pub fn plan(plan: &PlanView) -> (String, bool) {
         clean(&plan.module)
     );
     change(&mut out, plan);
-    let _ = writeln!(
+    say!(
         out,
         "nothing was changed. To change it, a person runs this in a terminal before {}:\n  \
          argamak apply {}",
-        plan.expires, plan.plan
+        plan.expires,
+        plan.plan
     );
     notes(&mut out, &plan.notes);
     (out, true)
 }
 
 fn result(out: &mut String, done: &Applied) {
-    let _ = writeln!(out, "zone {}: {}\n{}", done.zone, done.state, done.text);
+    say!(out, "zone {}: {}\n{}", done.zone, done.state, done.text);
 }
 
 pub fn applied(done: &Applied) -> (String, bool) {
@@ -94,17 +96,20 @@ pub fn differences(found: &Restored) -> String {
         out.push_str("no zone has to be put back\n");
     }
     for plan in &found.plans {
-        let _ = writeln!(
+        say!(
             out,
             "zone {}: {} -> {}",
-            plan.zone, plan.old_bytes, plan.new_bytes
+            plan.zone,
+            plan.old_bytes,
+            plan.new_bytes
         );
     }
     for left in &found.not_planned {
-        let _ = writeln!(
+        say!(
             out,
             "zone {} also differs and stays: {}",
-            left.zone, left.reason
+            left.zone,
+            left.reason
         );
     }
     out
@@ -116,7 +121,7 @@ pub fn restored(found: &Restored) -> (String, bool) {
         result(&mut out, done);
     }
     if let Some(reason) = &found.stopped {
-        let _ = writeln!(out, "STOPPED: {reason}");
+        say!(out, "STOPPED: {reason}");
     }
     notes(&mut out, &found.notes);
     (out, found.stopped.is_none())
@@ -124,7 +129,10 @@ pub fn restored(found: &Restored) -> (String, bool) {
 
 pub fn snapshots(list: &Snapshots) -> (String, bool) {
     let mut out = format!("source: {}\n", list.source.word());
-    if list.snapshots.is_empty() {
+    for name in &list.damaged {
+        say!(out, "{}  CANNOT BE USED: no good copy is left", clean(name));
+    }
+    if list.snapshots.is_empty() && list.damaged.is_empty() {
         out.push_str("no snapshots yet; planning a change takes the first one\n");
     }
     for one in &list.snapshots {
@@ -133,7 +141,7 @@ pub fn snapshots(list: &Snapshots) -> (String, bool) {
             false => "",
         };
         let module = clean(&one.module);
-        let _ = writeln!(out, "{}  {module}, {}{original}", one.snapshot, one.taken);
+        say!(out, "{}  {module}, {}{original}", one.snapshot, one.taken);
     }
     if !list.snapshots.is_empty() {
         out.push_str("to compare a unit with one of them and put it back: argamak restore NAME\n");

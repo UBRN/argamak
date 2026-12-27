@@ -185,3 +185,16 @@ fn profiles_are_listed_in_short_and_only_the_chosen_one_in_full() {
     assert!(!any.contains("welcome_light"));
     assert!(any.contains("argamak --profile ID profiles"), "{any}");
 }
+
+/// With nobody left on the error stream the program still ends as it should, and not with a crash.
+#[test]
+fn an_error_that_nobody_reads_is_still_an_error() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_argamak"))
+        .args(["live", "boost"])
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}

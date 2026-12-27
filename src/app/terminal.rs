@@ -5,7 +5,15 @@
 //! reason why only the simulator can be changed at all.
 
 use crate::common::clean;
-use std::io::{IsTerminal, stderr, stdin};
+use std::io::{IsTerminal, Write, stderr, stdin};
+
+/// Says something beside the result, on the error stream.
+pub fn aside(text: &str) {
+    if stderr().write_all(text.as_bytes()).is_err() {
+        // Nobody listens there any more, and there is no other place to say it. The exit status still
+        // tells how it ended.
+    }
+}
 
 pub struct Person(());
 
@@ -22,20 +30,22 @@ impl Person {
     }
 
     pub fn tell(&self, text: &str) {
-        eprintln!("{}", text.trim_end());
+        aside(&format!("{}\n", text.trim_end()));
     }
 
     /// Asks for a phrase. `None` when the person typed nothing. Whether it is the right one is
     /// judged where the change is made.
     pub fn ask(&self, phrase: &str) -> Option<String> {
         // A plan comes from a file that anybody may have edited.
-        eprintln!(
-            "\nTo go on, type:  {}\nTo stop, press Enter.",
+        aside(&format!(
+            "\nTo go on, type:  {}\nTo stop, press Enter.\n> ",
             clean(phrase)
-        );
-        eprint!("> ");
+        ));
         let mut typed = String::new();
-        stdin().read_line(&mut typed).ok()?;
+        if let Err(error) = stdin().read_line(&mut typed) {
+            self.tell(&format!("what was typed could not be read: {error}"));
+            return None;
+        }
         let typed = typed.trim().to_owned();
         (!typed.is_empty()).then_some(typed)
     }

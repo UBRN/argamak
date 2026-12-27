@@ -73,8 +73,8 @@ pub(crate) fn append_line(path: &Path, line: &[u8]) -> Result<(), StoreError> {
         let mut file = OpenOptions::new().read(true).append(true).open(path)?;
         let length = file.metadata()?.len();
         let mut last = *b"\n";
-        if length > 0 {
-            file.read_exact_at(&mut last, length - 1)?;
+        if let Some(end) = length.checked_sub(1) {
+            file.read_exact_at(&mut last, end)?;
         }
         let repair: &[u8] = if last == *b"\n" { b"" } else { b"~\n" };
         file.write_all(&[repair, line, b"\n"].concat())?;
@@ -98,7 +98,9 @@ pub(crate) fn write_new(dir: &Path, file: &str, bytes: &[u8]) -> Result<(), Stor
             .open(&temp)
         {
             Ok(handle) => break (temp, handle),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                number = number.saturating_add(1);
+            }
             Err(error) => return Err(failed("create", &temp)(error)),
         }
     };

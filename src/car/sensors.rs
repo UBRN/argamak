@@ -8,66 +8,76 @@ pub(super) fn data_length(pid: u8) -> Option<usize> {
     if pid.is_multiple_of(0x20) || matches!(pid, 0x4F | 0x50) {
         return Some(4);
     }
-    SENSORS.iter().find(|s| s.pid == pid).map(|s| s.len)
+    SENSORS
+        .iter()
+        .find(|s| s.pid == pid)
+        .map(|s| s.formula.length())
 }
 
 pub struct Sensor {
     pub name: &'static str,
     pub pid: u8,
     pub unit: &'static str,
-    len: usize,
-    formula: fn(&[u8]) -> f64,
+    formula: Formula,
 }
 
-fn percent(d: &[u8]) -> f64 {
-    f64::from(d[0]) * 100.0 / 255.0
+/// How many bytes a value has, and what they mean.
+#[derive(Clone, Copy)]
+enum Formula {
+    Byte(fn(f64) -> f64),
+    /// Two bytes, the high one first.
+    Word(fn(f64) -> f64),
 }
 
-fn trim(d: &[u8]) -> f64 {
-    (f64::from(d[0]) - 128.0) * 100.0 / 128.0
+use Formula::{Byte, Word};
+
+impl Formula {
+    fn length(self) -> usize {
+        match self {
+            Byte(_) => 1,
+            Word(_) => 2,
+        }
+    }
 }
 
-fn plain(d: &[u8]) -> f64 {
-    f64::from(d[0])
+fn percent(x: f64) -> f64 {
+    x * 100.0 / 255.0
 }
 
-fn celsius(d: &[u8]) -> f64 {
-    f64::from(d[0]) - 40.0
+fn trim(x: f64) -> f64 {
+    (x - 128.0) * 100.0 / 128.0
 }
 
-fn word(d: &[u8]) -> f64 {
-    f64::from(u16::from_be_bytes([d[0], d[1]]))
+fn plain(x: f64) -> f64 {
+    x
 }
 
-const fn s(
-    name: &'static str,
-    pid: u8,
-    unit: &'static str,
-    len: usize,
-    formula: fn(&[u8]) -> f64,
-) -> Sensor {
+fn celsius(x: f64) -> f64 {
+    x - 40.0
+}
+
+const fn s(name: &'static str, pid: u8, unit: &'static str, formula: Formula) -> Sensor {
     Sensor {
         name,
         pid,
         unit,
-        len,
         formula,
     }
 }
 
 /// Standard mode 01 parameters (SAE J1979).
 pub const SENSORS: &[Sensor] = &[
-    s("rpm", 0x0C, "rpm", 2, |d| word(d) / 4.0),
-    s("coolant_temp", 0x05, "degC", 1, celsius),
-    s("engine_load", 0x04, "%", 1, percent),
-    s("short_fuel_trim_b1", 0x06, "%", 1, trim),
-    s("long_fuel_trim_b1", 0x07, "%", 1, trim),
-    s("intake_map", 0x0B, "kPa", 1, plain),
-    s("intake_air_temp", 0x0F, "degC", 1, celsius),
-    s("timing_advance", 0x0E, "deg", 1, |d| plain(d) / 2.0 - 64.0),
-    s("vehicle_speed", 0x0D, "km/h", 1, plain),
-    s("maf", 0x10, "g/s", 2, |d| word(d) / 100.0),
-    s("control_module_voltage", 0x42, "V", 2, |d| word(d) / 1000.0),
+    s("rpm", 0x0C, "rpm", Word(|x| x / 4.0)),
+    s("coolant_temp", 0x05, "degC", Byte(celsius)),
+    s("engine_load", 0x04, "%", Byte(percent)),
+    s("short_fuel_trim_b1", 0x06, "%", Byte(trim)),
+    s("long_fuel_trim_b1", 0x07, "%", Byte(trim)),
+    s("intake_map", 0x0B, "kPa", Byte(plain)),
+    s("intake_air_temp", 0x0F, "degC", Byte(celsius)),
+    s("timing_advance", 0x0E, "deg", Byte(|x| x / 2.0 - 64.0)),
+    s("vehicle_speed", 0x0D, "km/h", Byte(plain)),
+    s("maf", 0x10, "g/s", Word(|x| x / 100.0)),
+    s("control_module_voltage", 0x42, "V", Word(|x| x / 1000.0)),
 ];
 
 impl Sensor {
@@ -83,17 +93,21 @@ impl Sensor {
 
     /// `range` is the car's byte from [`Sensor::range_parameter`], 0 for none.
     pub fn decode(&self, data: &[u8], range: u8) -> Result<f64, ElmError> {
-        match data.len().cmp(&self.len) {
-            std::cmp::Ordering::Less => return Err(ElmError::Truncated),
-            std::cmp::Ordering::Greater => return Err(ElmError::Garbled),
-            std::cmp::Ordering::Equal => {}
-        }
+        let (x, highest, formula) = match (self.formula, data) {
+            (Byte(formula), [byte]) => (f64::from(*byte), 255.0, formula),
+            (Word(formula), [high, low]) => (
+                f64::from(u16::from_be_bytes([*high, *low])),
+                65535.0,
+                formula,
+            ),
+            _ if data.len() < self.formula.length() => return Err(ElmError::Truncated),
+            _ => return Err(ElmError::Garbled),
+        };
         // The range byte is the full scale divided by 10, in the value's unit.
         let full = f64::from(range) * 10.0;
-        Ok(match self.pid {
-            0x0B if range != 0 => plain(data) * full / 255.0,
-            0x10 if range != 0 => word(data) * full / 65535.0,
-            _ => (self.formula)(data),
+        Ok(match self.range_parameter() {
+            Some(_) if range != 0 => x * full / highest,
+            _ => formula(x),
         })
     }
 }
@@ -105,7 +119,8 @@ pub fn sensor(name: &str) -> Option<&'static Sensor> {
 /// Whether `pid` is marked in the support bitmap that starts after `base`.
 pub fn bitmap_has(base: u8, bitmap: [u8; 4], pid: u8) -> bool {
     match pid.checked_sub(base) {
-        Some(offset @ 1..=32) => u32::from_be_bytes(bitmap) & (1 << (32 - offset)) != 0,
+        // The first parameter is the highest bit.
+        Some(offset @ 1..=32) => u32::from_be_bytes(bitmap).rotate_left(u32::from(offset)) & 1 == 1,
         _ => false,
     }
 }

@@ -74,7 +74,7 @@ impl Command<'_> {
     pub fn line(&self) -> Line {
         Line::new(match self {
             Command::Adapter(command) => command.text(),
-            Command::Car(request) => digits(request.bytes()),
+            Command::Car(request) => digits(&request.bytes()),
         })
     }
 }

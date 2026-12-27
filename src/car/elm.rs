@@ -154,7 +154,7 @@ impl<T: Transport + ?Sized> Elm<T> {
     pub fn request(&mut self, request: &Request) -> Result<Answers, ElmError> {
         // Fault codes can take a unit seconds, and by default the adapter stops
         // listening soon after the last frame, which may be "response pending".
-        if matches!(request.bytes()[0], 0x03 | 0x07 | 0x0A) {
+        if matches!(request.service(), 0x03 | 0x07 | 0x0A) {
             self.wait_longer()?;
         }
         let mut answers = self.ask(request)?;
@@ -166,6 +166,7 @@ impl<T: Transport + ?Sized> Elm<T> {
             match self.ask(request) {
                 Ok(again) => take_over(&mut answers, again),
                 Err(e) if e.is_fatal() => return Err(e),
+                // The first answers stay, each with what was wrong with it.
                 Err(_) => break,
             }
         }
@@ -186,7 +187,7 @@ impl<T: Transport + ?Sized> Elm<T> {
     /// the very same short frame twice does not fill them.
     fn ask(&mut self, request: &Request) -> Result<Answers, ElmError> {
         let mut text = self.exchange(&Command::Car(request), self.timeouts.car)?;
-        let mut answers = self.judge(request.bytes(), &text)?;
+        let mut answers = self.judge(&request.bytes(), &text)?;
         for _ in 0..REPEATS_FOR_SHORT_FRAMES {
             let short = self.shape.doubtful(&text);
             if self.lost.is_some() || short.is_empty() {
@@ -199,9 +200,10 @@ impl<T: Transport + ?Sized> Elm<T> {
                 .filter(|(id, line)| repeated.get(id) == Some(line));
             let unfilled: Vec<CanId> = alike.map(|(id, _)| *id).collect();
             self.shape.unfilled.extend(unfilled);
-            match self.judge(request.bytes(), &again) {
+            match self.judge(&request.bytes(), &again) {
                 Ok(more) => take_over(&mut answers, more),
                 Err(e) if e.is_fatal() => return Err(e),
+                // The first answers stay, each with what was wrong with it.
                 Err(_) => break,
             }
             text = again;
@@ -272,7 +274,7 @@ impl<T: Transport + ?Sized> Elm<T> {
             text: line.text(),
             reset: matches!(command, Command::Adapter(AtCommand::Reset)),
             service: match command {
-                Command::Car(request) => Some(request.bytes()[0]),
+                Command::Car(request) => Some(request.service()),
                 Command::Adapter(_) => None,
             },
         };
@@ -300,21 +302,26 @@ impl<T: Transport + ?Sized> Elm<T> {
         let outcome = send(&mut self.transport)
             .map_err(connection)
             .and_then(|()| self.read_to_prompt(limit, &mut received));
-        let end = received.iter().position(|b| *b == b'>');
-        let text = String::from_utf8_lossy(&received[..end.unwrap_or(received.len())]);
+        let text = String::from_utf8_lossy(before_prompt(&received));
         if sent.service.is_some() {
             let extended = self.shape.extended;
             let heard = lines(&text).filter_map(|line| sender(line, extended));
             self.heard_from.extend(heard);
         }
         outcome.inspect_err(|e| self.abandon(e))?;
-        self.leftover = received.split_off(end.map_or(received.len(), |end| end + 1));
-        let text = String::from_utf8_lossy(&received[..end.unwrap_or(received.len())]);
+        let text = text.into_owned();
+        // Everything after the prompt.
+        self.leftover = received
+            .splitn(2, |b| *b == b'>')
+            .skip(1)
+            .flatten()
+            .copied()
+            .collect();
         if let Some(error) = self.doubt(sent, &text).filter(|_| !sent.reset) {
             self.abandon(&error);
             return Err(error);
         }
-        Ok(text.into_owned())
+        Ok(text)
     }
 
     /// Why a reply leaves the state of the connection unknown, if it does.
@@ -358,7 +365,7 @@ impl<T: Transport + ?Sized> Elm<T> {
         }
         let (_, bytes) = frame(unprefixed(line), self.shape.extended).ok()?;
         // a first or following frame of a long reply
-        matches!(bytes[0] >> 4, 1 | 2).then_some(limit)
+        matches!(bytes.first()? >> 4, 1 | 2).then_some(limit)
     }
 
     /// Collects bytes until the prompt is among them.
@@ -388,7 +395,7 @@ impl<T: Transport + ?Sized> Elm<T> {
                 .collect();
             if let Some(&grace) = graces.get(earned..).and_then(|new| new.iter().max()) {
                 earned = graces.len();
-                let renewed = started.elapsed() + grace;
+                let renewed = started.elapsed().saturating_add(grace);
                 deadline = deadline.max(renewed.min(self.timeouts.total));
             }
             if received.len() > MAX_REPLY_BYTES {
@@ -406,7 +413,7 @@ impl Elm<dyn ChangeTransport> {
         let sent = Sent {
             text: line.text(),
             reset: false,
-            service: Some(request.bytes()[0]),
+            service: Some(request.service()),
         };
         let text = self.carry(&sent, self.timeouts.car, |link| link.send_change(&line))?;
         let answers = self.judge(request.bytes(), &text)?;
@@ -426,6 +433,11 @@ struct Sent<'a> {
 const REPEATS_FOR_SHORT_FRAMES: usize = 2;
 
 const MAX_REPLY_BYTES: usize = 64 * 1024;
+
+/// What arrived up to the prompt that ends a reply.
+fn before_prompt(received: &[u8]) -> &[u8] {
+    received.split(|b| *b == b'>').next().unwrap_or_default()
+}
 
 /// What it means that bytes arrived when none were due. Blank space and a bare
 /// prompt mean nothing; anything else leaves the adapter's state unknown.

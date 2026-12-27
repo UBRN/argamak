@@ -1,7 +1,7 @@
 //! Standard OBD-II: the first question to the whole car, and which unit offers which value. The
 //! engine unit is part of every car, so a result without it is never called complete.
 
-use crate::car::{self, Config, ENGINE, Elm, ElmError, Request};
+use crate::car::{self, Answers, Config, ENGINE, Elm, ElmError, Request};
 use crate::common::Source;
 use crate::knowledge::CanId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,14 +11,34 @@ pub const ENGINE_SILENT: &str = "the engine unit 7E8 did not answer, so this is 
 /// Support bitmaps of one range, by control unit.
 type Bitmaps = BTreeMap<CanId, [u8; 4]>;
 
+/// What came for one range: the bitmaps, and why a unit's answer is not one.
+#[derive(Clone, Default)]
+struct Listed {
+    maps: Bitmaps,
+    unread: BTreeMap<CanId, String>,
+}
+
+impl Listed {
+    fn new(answers: Answers) -> Listed {
+        let mut listed = Listed::default();
+        for (id, answer) in answers {
+            match bitmap(answer) {
+                Ok(bits) => drop(listed.maps.insert(id, bits)),
+                Err(e) => drop(listed.unread.insert(id, e.to_string())),
+            }
+        }
+        listed
+    }
+}
+
 /// A connection on which the car has answered the standard first request.
 pub struct Obd {
     pub elm: Elm,
     /// Every unit that answered it, and what was wrong with its answer. These
     /// are the units a fault code list must hear from.
     pub units: BTreeMap<CanId, Option<String>>,
-    /// Support bitmaps by their base parameter.
-    bitmaps: BTreeMap<u8, Result<Bitmaps, String>>,
+    /// What was listed, by the parameter before each range.
+    listed: BTreeMap<u8, Result<Listed, String>>,
 }
 
 fn bitmap(answer: Result<Vec<u8>, ElmError>) -> Result<[u8; 4], ElmError> {
@@ -33,23 +53,18 @@ impl Obd {
         let answers = elm
             .request(&Request::current_data(0x00))
             .map_err(|e| no_first_answer(config, source, &e))?;
-        let mut units = BTreeMap::new();
-        let mut first = Bitmaps::new();
-        for (id, answer) in answers {
-            let problem = match bitmap(answer) {
-                Ok(bits) => {
-                    first.insert(id, bits);
-                    None
-                }
-                Err(e) => Some(e.to_string()),
-            };
-            units.insert(id, problem);
-        }
-        let whole = !first.is_empty();
+        let first = Listed::new(answers);
+        let good = first.maps.keys().map(|id| (*id, None));
+        let bad = first
+            .unread
+            .iter()
+            .map(|(id, why)| (*id, Some(why.clone())));
+        let units = good.chain(bad).collect();
+        let whole = !first.maps.is_empty();
         let obd = Obd {
             elm,
             units,
-            bitmaps: BTreeMap::from([(0x00, Ok(first))]),
+            listed: BTreeMap::from([(0x00, Ok(first))]),
         };
         match whole {
             true => Ok(obd),
@@ -60,17 +75,13 @@ impl Obd {
         }
     }
 
-    fn bitmaps(&mut self, base: u8) -> Result<Bitmaps, String> {
+    fn listed(&mut self, base: u8) -> Result<Listed, String> {
         let elm = &mut self.elm;
-        self.bitmaps
+        self.listed
             .entry(base)
             .or_insert_with(|| {
                 let answers = elm.request(&Request::current_data(base));
-                let answers = answers.map_err(|e| e.to_string())?;
-                Ok(answers
-                    .into_iter()
-                    .filter_map(|(id, answer)| Some((id, bitmap(answer).ok()?)))
-                    .collect())
+                Ok(Listed::new(answers.map_err(|e| e.to_string())?))
             })
             .clone()
     }
@@ -85,7 +96,8 @@ impl Obd {
     pub fn offered(&mut self, pid: u8) -> Offered {
         let mut unknown = self.unlisted();
         let mut base = 0u8;
-        let mut maps = self.bitmaps(base).unwrap_or_default();
+        // The first range is always there: without it there is no connection.
+        let mut maps = self.listed(base).unwrap_or_default().maps;
         loop {
             unknown.retain(|id, _| !maps.contains_key(id));
             let with = |wanted: u8| -> BTreeSet<CanId> {
@@ -94,19 +106,23 @@ impl Obd {
                     .map(|(id, _)| *id)
                     .collect()
             };
-            let last = pid <= base + 0x20;
-            let units = with(if last { pid } else { base + 0x20 });
+            let next = base.saturating_add(0x20);
+            let last = pid <= next;
+            let units = with(if last { pid } else { next });
             if last || units.is_empty() {
                 return Offered { units, unknown };
             }
-            base += 0x20;
-            let answered = self.bitmaps(base);
-            let why = match &answered {
-                Ok(_) => "it did not list its parameters",
-                Err(reason) => reason,
+            base = next;
+            let answered = self.listed(base);
+            let why = |id: CanId| match &answered {
+                Ok(listed) => match listed.unread.get(&id) {
+                    Some(reason) => format!("it did not list its parameters: {reason}"),
+                    None => "it did not list its parameters".to_owned(),
+                },
+                Err(reason) => reason.clone(),
             };
-            unknown.extend(units.into_iter().map(|id| (id, why.to_owned())));
-            maps = answered.unwrap_or_default();
+            unknown.extend(units.into_iter().map(|id| (id, why(id))));
+            maps = answered.unwrap_or_default().maps;
         }
     }
 

@@ -59,7 +59,7 @@ pub fn save_backup(
         });
     }
     let mut omitted = Vec::new();
-    let mut dids = Vec::new();
+    let mut wanted = Vec::new();
     for (&did, zone) in &file.zones {
         // Identity zones are not even read.
         if holds_identity(module, did, Some(zone), None) {
@@ -68,14 +68,15 @@ pub fn save_backup(
                 reason: HIDDEN.into(),
             });
         } else {
-            dids.push(did);
+            wanted.push((did, &zone.name));
         }
     }
 
-    let reads: Vec<Raw> = dids.iter().map(|&did| opened.session.read(did)).collect();
+    let mut read_one = |(did, name)| (opened.session.read(did), name);
+    let reads: Vec<(Raw, &String)> = wanted.into_iter().map(&mut read_one).collect();
     let read = opened.session.close()?;
     let mut saved = Vec::new();
-    for raw in reads {
+    for (raw, name) in reads {
         let zone = format!("{:04X}", raw.did);
         let (data, error) = match raw.data {
             Ok(data) if holds_identity(module, raw.did, None, Some(&data)) => {
@@ -90,7 +91,7 @@ pub fn save_backup(
         };
         saved.push(Saved {
             zone,
-            name: file.zones[&raw.did].name.clone(),
+            name: name.clone(),
             session: raw.session.map(str::to_owned),
             raw: data,
             error,
@@ -104,7 +105,7 @@ pub fn save_backup(
         }
         return Err(error);
     }
-    let failed = saved.len() - good;
+    let failed = saved.iter().filter(|z| z.raw.is_none()).count();
 
     let taken_at = now()?;
     let backup = Backup {

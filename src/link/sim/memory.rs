@@ -36,6 +36,7 @@ impl Memory {
 
     pub fn of(&self, unit: &str) -> Vec<(u16, Vec<u8>)> {
         let zones = self.changed.get(unit).into_iter().flatten();
+        // Only a file that somebody edited holds anything else, and the car then has its first value.
         zones
             .filter_map(|(zone, data)| Some((parse_zone_id(zone)?, from_hex(data)?)))
             .collect()
