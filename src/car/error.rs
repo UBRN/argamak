@@ -1,5 +1,7 @@
 //! What can go wrong between the program and a control unit, and what the adapter says about it.
 
+pub(super) const CONNECTION_LOST: &str = "lost the connection to the adapter";
+
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
 pub enum ElmError {
     #[error("no answer from the car (NO DATA)")]
@@ -37,7 +39,7 @@ pub enum ElmError {
     /// Holds what went wrong first.
     #[error("not sent, because the connection was uncertain after this: {0}")]
     Dead(String),
-    #[error("lost the connection to the adapter: {0}")]
+    #[error("{CONNECTION_LOST}: {0}")]
     Connection(String),
     #[error("the adapter does not support the command it was given ({0})")]
     Unsupported(String),

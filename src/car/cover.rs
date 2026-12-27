@@ -104,7 +104,7 @@ impl Cover {
         lines: &[&[u8]],
     ) -> (Vec<String>, BTreeMap<CanId, Vec<u8>>) {
         let mut seen: BTreeMap<CanId, Vec<u8>> = BTreeMap::new();
-        // How many more parts of a long reply that may be seen each unit has to send.
+        // How many more bytes of a long reply that may be seen each unit has to send.
         let mut due: BTreeMap<CanId, usize> = BTreeMap::new();
         let mut covered = Vec::new();
         for line in lines {
@@ -122,12 +122,14 @@ impl Cover {
                         let of_unit = seen.entry(id).or_default();
                         of_unit.extend(content.map(|(byte, _)| *byte));
                         // An identifier of 29 bits is shown as four pairs or as one word.
-                        let words = rest.split_whitespace().count();
+                        let words = rest.trim_end_matches('>').split_whitespace().count();
                         let id_words = words.saturating_sub(bytes.len());
                         let hidden = repeat_n(true, id_words).chain(visible);
                         by_word(&text, rest, hidden)
                     }
                     Err(_) => {
+                        // Nobody knows whose line it was, so no long reply goes on after it.
+                        due.clear();
                         let id = sender(rest, self.extended).map(|id| id.to_string());
                         loose(&text, |word| word == sent || Some(word) == id.as_deref())
                     }
@@ -139,6 +141,11 @@ impl Cover {
     }
 }
 
+fn is_filler(bytes: Option<&[u8]>) -> bool {
+    let mut bytes = bytes.unwrap_or_default().iter();
+    bytes.all(|byte| FILLER.contains(byte))
+}
+
 /// Which bytes of one frame may be seen.
 fn visible(asked: &Asked, bytes: &[u8], due: &mut usize) -> Vec<bool> {
     let first = bytes.first().copied().unwrap_or_default();
@@ -148,9 +155,11 @@ fn visible(asked: &Asked, bytes: &[u8], due: &mut usize) -> Vec<bool> {
         (1, Some(&second)) => (2, low << 8 | usize::from(second)),
         (2, _) => {
             // The number of the part. Its content belongs to a first part that could be seen.
-            let open = *due > 0;
-            *due = due.saturating_sub(1);
-            let content = repeat_n(open, bytes.len().saturating_sub(1));
+            let content = bytes.get(1..).unwrap_or_default();
+            let used = content.len().min(*due);
+            *due = due.saturating_sub(used);
+            let clean = used > 0 && is_filler(content.get(used..));
+            let content = (0..content.len()).map(|at| at < used || clean);
             return std::iter::once(true).chain(content).collect();
         }
         _ => return vec![false; bytes.len()],
@@ -165,10 +174,9 @@ fn visible(asked: &Asked, bytes: &[u8], due: &mut usize) -> Vec<bool> {
     let belongs = !asked.begin.is_empty() && message.starts_with(&asked.begin);
     let open = refused || (belongs && asked.open);
     if open && header == 2 {
-        *due = length.saturating_sub(message.len()).div_ceil(7);
+        *due = length.saturating_sub(message.len());
     }
-    let filled = message.get(length..).unwrap_or_default();
-    let clean = filled.iter().all(|byte| FILLER.contains(byte));
+    let clean = is_filler(message.get(length..));
     let mut same = true;
     let content = message.iter().enumerate().map(|(at, byte)| {
         same = same && asked.begin.get(at) == Some(byte);
@@ -191,7 +199,7 @@ fn by_word(text: &str, rest: &str, visible: impl Iterator<Item = bool>) -> Strin
         let is_blank = word.trim().is_empty();
         match is_blank || visible.next().unwrap_or(false) {
             true => word.to_owned(),
-            false => hidden(word, |_| true),
+            false => hidden(word),
         }
     });
     before
@@ -200,46 +208,42 @@ fn by_word(text: &str, rest: &str, visible: impl Iterator<Item = bool>) -> Strin
         .collect()
 }
 
-/// A line that is no frame. Words stay; whatever could be bytes does not.
+/// Words of an adapter that have digits in them, or could be read as bytes.
+const WORDS: [&str; 3] = ["ELM327", "RS232", "FB"];
+
+/// Whether a word outside a frame says nothing about a car: letters only, a version or a voltage.
+fn is_harmless(word: &str) -> bool {
+    let bare = word.trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace());
+    let number = bare.trim_matches(['v', 'V']);
+    let digits = number.bytes().filter(u8::is_ascii_digit).count();
+    let is_number = number.contains('.')
+        && digits <= 4
+        && number.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let is_word = bare.chars().all(|c| c.is_ascii_alphabetic())
+        && !bare.bytes().all(|b| b.is_ascii_hexdigit());
+    let code = bare.strip_prefix("ERR").unwrap_or("?");
+    let is_code = code.len() == 2 && code.bytes().all(|b| b.is_ascii_digit());
+    bare.is_empty() || is_code || WORDS.contains(&bare) || is_number || is_word
+}
+
+/// A line that is no frame. Known words stay. Everything else could be bytes, or a number that somebody
+/// gave the adapter.
 fn loose(text: &str, known: impl Fn(&str) -> bool) -> String {
-    let words = text.split_inclusive(|c: char| c.is_whitespace() || c == '<' || c == '>');
-    let words = words.map(|word| {
-        let bare = word.trim_end_matches(|c: char| c.is_whitespace() || c == '<' || c == '>');
-        if known(bare) {
-            return word.to_owned();
-        }
-        if data_looks_like_identity(bare.as_bytes()) {
-            return hidden(word, |_| true);
-        }
-        // "ELM327" and "DATA" have some hex digits side by side, but no bytes.
-        let whole = bare.bytes().all(|b| b.is_ascii_hexdigit());
-        hidden(word, |run| whole || run >= 5)
-    });
+    let is_end = |c: char| c.is_whitespace() || c == '<' || c == '>';
+    let words = text.split_inclusive(is_end);
+    let words = words.map(
+        |word| match known(word.trim_end_matches(is_end)) || is_harmless(word) {
+            true => word.to_owned(),
+            false => hidden(word),
+        },
+    );
     words.collect()
 }
 
-/// Puts "x" for the letters and digits of each run of hex digits that `hide` picks by its length. When
-/// every run is picked, all other letters and digits are hidden as well.
-fn hidden(word: &str, hide: impl Fn(usize) -> bool) -> String {
-    let every = hide(0);
-    let mut out = String::new();
-    let mut run = String::new();
-    for c in word.chars().map(Some).chain([None]) {
-        if let Some(digit) = c.filter(char::is_ascii_hexdigit) {
-            run.push(digit);
-            continue;
-        }
-        match hide(run.len()) {
-            true => out.extend(run.chars().map(|_| 'x')),
-            false => out.push_str(&run),
-        }
-        run.clear();
-        out.extend(c.map(|c| match every && c.is_alphanumeric() {
-            true => 'x',
-            false => c,
-        }));
-    }
-    out
+/// Puts "x" for each letter and digit.
+fn hidden(word: &str) -> String {
+    let hide = |c: char| if c.is_alphanumeric() { 'x' } else { c };
+    word.chars().map(hide).collect()
 }
 
 /// One line of the file for one line of the adapter, whatever is in it.

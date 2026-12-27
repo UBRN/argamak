@@ -65,8 +65,7 @@ impl Links {
         match (&self.recording, link) {
             (Some(recording), Ok(link)) => Ok(recording.wrap(link)),
             (Some(recording), Err(reason)) => {
-                recording
-                    .note("the adapter could not be opened; the reason was shown to the person");
+                recording.not_opened(&self.config.target, &reason);
                 Err(reason)
             }
             (None, link) => link,

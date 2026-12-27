@@ -49,6 +49,16 @@ impl Target {
         }
     }
 
+    /// A text without the name of the port or the adapter, which can be a person's.
+    pub fn without_name(&self, text: &str) -> String {
+        match self {
+            Target::Serial { path: name, .. } | Target::Ble { name } if !name.is_empty() => {
+                text.replace(name.as_str(), "the adapter")
+            }
+            _ => text.to_owned(),
+        }
+    }
+
     pub fn open(&self) -> Result<Box<dyn Transport>, String> {
         match self {
             Target::Simulator { memory } => Ok(Box::new(Simulator::with_memory(memory.clone())?)),

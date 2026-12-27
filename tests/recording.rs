@@ -227,6 +227,74 @@ fn identity_data_is_hidden_wherever_it_turns_up() {
     }
 }
 
+/// What was recorded of the answer to one command.
+fn answer(command: &str, reply: &str) -> String {
+    let car = vehicle(&[(command, reply)]);
+    // The tests run side by side, so each one needs a place of its own.
+    let place = format!("answer-{:?}", std::thread::current().id());
+    let text = recorded(&place, &psa(), car, |config, car| {
+        if command == "22F080" {
+            let _ = read::identify(config, car, "bsi", false);
+        } else {
+            let _ = read::faults(config, car);
+        }
+    });
+    let after = text.split(&format!("> {command}\n")).nth(1).unwrap();
+    let lines = after.lines().take_while(|line| !line.contains(" > "));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn what_is_left_over_behind_a_long_reply_is_hidden() {
+    let old = "652 10 0A 62 F0 80 98 09 15\r652 21 34 80 01 02 53 54 30";
+    let text = answer("22F080", old);
+    assert!(text.contains("652 21 34 80 01 02 xx xx xx"), "{text}");
+    // Filling is no rest of anything.
+    let text = answer("22F080", &old.replace("53 54 30", "00 00 00"));
+    assert!(text.contains("652 21 34 80 01 02 00 00 00"), "{text}");
+}
+
+#[test]
+fn a_long_reply_does_not_go_on_after_a_line_that_nobody_can_read() {
+    let late =
+        "7E8 10 14 43 09 01 71 03 00\r7E8 10 14 49 02 01 54 45 5\r7E8 21 53 54 30 30 30 30 30";
+    assert!(
+        !answer("03", late).contains("53 54"),
+        "{}",
+        answer("03", late)
+    );
+}
+
+#[test]
+fn only_known_words_of_an_adapter_are_kept() {
+    let banner = "ELM327 v2.2\rAA:BB:CC:DD:EE:0F\rSN 12-34-56-78\rVIN W0V-ZCF-68X-M1-234-567\r\
+                  W0VZCF68XM123456";
+    let text = answer("ATZ", banner);
+    assert!(text.contains("< ELM327 v2.2\\r"), "{text}");
+    for part in ["AA", "0F", "12", "78", "W0V", "ZCF", "567", "M1"] {
+        assert!(!text.contains(part), "{part}: {text}");
+    }
+    for words in [
+        "OBDII to RS232 Interpreter",
+        "FB ERROR",
+        "<DATA ERROR",
+        "ERR94",
+        "?",
+        "12.6V",
+    ] {
+        assert!(answer("ATZ", words).contains(words), "{words}");
+    }
+}
+
+#[test]
+fn zero_bytes_and_a_prompt_in_a_line_change_nothing() {
+    let text = answer("0100", "7E8 06 \u{0}41 00 9E 3E 80 01 00");
+    assert!(text.contains("7E8 06 41 00 9E 3E 80 01 00"), "{text}");
+    let secret = "652 10 14 62 F1 90 54\0 45\0 53\r652 21 54 56 49 4E 30 30 30 >";
+    let text = answer("22F080", secret);
+    assert!(!text.contains("54") && !text.contains("45"), "{text}");
+}
+
 /// Damage on the way must not bring out what a whole reply hides.
 #[test]
 fn a_damaged_reply_gives_nothing_away() {
@@ -353,7 +421,11 @@ fn a_wrong_argument_leaves_no_file_and_a_failed_try_does() {
     ];
     assert_eq!(desk.run(&port).status.code(), Some(1));
     let text = fs::read_to_string(desk.file()).unwrap();
-    assert!(text.contains("could not be opened"), "{text}");
+    // with the reason, which is all there is to learn from such a try
+    assert!(
+        text.contains("cannot open") && text.contains("No such file"),
+        "{text}"
+    );
     assert!(
         !text.contains("no-such-port"),
         "a name can be a person's: {text}"

@@ -92,6 +92,16 @@ impl Btle {
         self.connected.clone().ok_or("not connected".into())
     }
 
+    /// Whether the system says that the link is closed. When it does not know, the link counts as open.
+    fn is_gone(&self) -> bool {
+        self.connected.clone().is_some_and(|peripheral| {
+            let asked = run(&self.runtime, SHORT, async move {
+                peripheral.is_connected().await
+            });
+            asked == Ok(false)
+        })
+    }
+
     fn characteristic(
         peripheral: &Peripheral,
         service: &str,
@@ -223,6 +233,9 @@ impl Radio for Btle {
         let notified = self.notified.as_ref().ok_or_else(closed)?;
         match notified.recv_timeout(timeout) {
             Ok(bytes) => Ok(Some(bytes)),
+            // The stack does not end the notifications when the link breaks, and that must not look like a
+            // silent car. Not asked when nothing was waited for.
+            Err(RecvTimeoutError::Timeout) if !timeout.is_zero() && self.is_gone() => Err(closed()),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(closed()),
         }

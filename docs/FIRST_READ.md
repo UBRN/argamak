@@ -12,9 +12,13 @@ Read [SAFETY.md](SAFETY.md) first: a few cars must not be connected at all.
 1. Build the program: `cargo build --release`. Run the commands below in this folder.
 2. Allow Bluetooth for the terminal: System Settings, Privacy & Security, Bluetooth.
 3. Close every other car app, also on your phone. The adapter takes one connection at a time.
-4. Make a folder for the files of today:
+4. Run `./target/release/argamak ports --scan` once at home. macOS asks for the Bluetooth permission now and not at the
+   car, and the number of other devices shows that Bluetooth works.
+5. Make a folder for the files of today:
 
         mkdir -p ~/first-read
+
+Every command ends by itself, after half a minute at most for one question. Wait for it: Ctrl-C loses the last answer.
 
 ## At the car
 
@@ -22,7 +26,8 @@ Park on level ground with the parking brake on. Then:
 
 1. **Ignition off.** Plug the adapter into the OBD socket.
 2. **Ignition on, engine off.** The dashboard has to be lit. With a start button, press it without the brake or clutch.
-   With the ignition off the car stays silent and every answer below is `NO DATA`.
+   With the ignition off the car stays silent and every answer below is an error such as `NO DATA`,
+   `CAN ERROR` or `UNABLE TO CONNECT`.
 3. Look for the adapter. Nothing is connected yet:
 
         ./target/release/argamak ports --scan
@@ -50,6 +55,8 @@ Park on level ground with the parking brake on. Then:
 
         ./target/release/argamak --ble IOS-Vlink --record ~/first-read/4-report.txt report --car "Opel Corsa F 1.2" --year 2021 --adapter "Vgate iCar Pro 2S"
 
+   The report is on the screen only. Copy it into a file in the same folder.
+
 8. Do step 5 once more, with another file name. The same codes twice are worth more than once.
 9. **Ignition off.** Unplug the adapter; it can drain the battery.
 10. Start the engine and look at the dashboard. No warning light may be on that was not on before.
@@ -62,10 +69,11 @@ stop for today. Write down which step it was.
 | What you see | What to do |
 |---|---|
 | no `ble:` line | Ignition on? Phone app closed? Unplug the adapter, wait ten seconds, plug it in, scan again |
+| the file is there already | Nothing was sent. Give `--record` another file name |
 | Bluetooth is not allowed | Allow the terminal in the system settings, then open a new terminal |
 | does not offer a known OBD adapter service | Stop. Keep the whole line, it says what is missing |
-| the car did not answer | Ignition on, dashboard lit? Try step 4 once more, then stop. Do not try other car profiles |
-| not sent, because the connection was uncertain | Run the same command again. If it happens twice, stop |
+| the car did not answer | Ignition on, dashboard lit? Try step 4 once more with another file name, then stop. Do not try other car profiles |
+| not sent, because the connection was uncertain | Run the same command again with another file name. If it happens twice, stop |
 
 **Without Bluetooth LE.** Pair `Android-Vlink` in the Bluetooth settings (PIN 1234, or 0000), look for its port with
 `./target/release/argamak ports`, and put `--port /dev/cu.NAME` in the place of `--ble IOS-Vlink`.

@@ -7,8 +7,9 @@
 
 use super::config::Config;
 use super::cover::Cover;
-use crate::common::Source;
-use crate::link::{Line, Transport};
+use super::error::CONNECTION_LOST;
+use crate::common::{Source, clean};
+use crate::link::{Line, Target, Transport};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -82,8 +83,15 @@ impl Recording {
         self.log.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds what happened outside a conversation. The text must not name a port or an adapter.
-    pub fn note(&self, text: &str) {
+    /// Adds why the adapter could not be opened, without its name.
+    pub fn not_opened(&self, target: &Target, reason: &str) {
+        self.note(&clean(&format!(
+            "not opened: {}",
+            target.without_name(reason)
+        )));
+    }
+
+    fn note(&self, text: &str) {
         self.log().write(&format!("# {text}\n"));
     }
 
@@ -123,7 +131,8 @@ impl Recorded {
 
     fn hear(&mut self, bytes: &[u8]) {
         let now = self.time();
-        for &byte in bytes {
+        // The adapter may put zero bytes in, which carry no meaning.
+        for &byte in bytes.iter().filter(|byte| **byte != 0) {
             match self.pieces.last_mut() {
                 Some((at, piece)) if !piece.ends_with(b"\r") => {
                     piece.push(byte);
@@ -182,7 +191,9 @@ impl Transport for Recorded {
     }
 
     fn give_up(&mut self, cause: &str) {
-        self.write_problem(&format!("given up: {cause}"));
+        // What the system says about a broken link could name the port.
+        let cause_only = cause.split_once(CONNECTION_LOST).map(|_| CONNECTION_LOST);
+        self.write_problem(&format!("given up: {}", cause_only.unwrap_or(cause)));
         self.link.give_up(cause);
     }
 }
