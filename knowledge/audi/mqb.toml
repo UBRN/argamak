@@ -1,0 +1,147 @@
+# Audi A3 (8V) and Q2, on the platform Volkswagen calls MQB.
+#
+# How to read and add entries: docs/KNOWLEDGE.md. Addresses are plain 11-bit pairs, each from a
+# source of its own: there is no rule that gives the reply from the request on every platform.
+# The brakes, the airbag and the front radar are left out: for this platform only one source of
+# their own names them.
+
+id = "audi-mqb"
+name = "Audi A3 (8V) and Q2 (MQB)"
+status = "unverified"
+notes = "Addresses come from public projects. None of this was tried on a car by this project. Reading the fault codes of one unit is assumed from the diagnostic standard: no source shows these units answering it."
+serial_note = "Audi modules are asked through the gateway on OBD pins 6/14."
+obd_note = "Check that the ignition is on and the adapter is seated. A newer car may answer standard OBD on 29-bit identifiers only, which argamak cannot read yet (not verified for Audi)."
+
+[[modules]]
+name = "engine"
+label = "Engine control"
+tx = "7E0"
+rx = "7E8"
+pins = "6/14"
+safety = false
+identify = ["F187", "F189", "F191", "F197", "F18C"]
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/commaai/opendbc/blob/38bf7e4dfdb7c31ef66bec2af7ef30f3ddf01331/opendbc/car/volkswagen/fingerprints.py#L870",
+    "https://github.com/bri3d/VW_Flash/blob/293f46d782bae2ced930497889b71eb782f122cb/lib/constants.py#L77",
+    "https://github.com/bri3d/VW_Flash/blob/293f46d782bae2ced930497889b71eb782f122cb/lib/constants.py#L174-L208",
+]
+
+[[modules]]
+name = "gearbox"
+label = "Transmission control"
+tx = "7E1"
+rx = "7E9"
+pins = "6/14"
+safety = false
+identify = ["F187", "F189", "F191", "F197", "F18C"]
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/commaai/opendbc/blob/38bf7e4dfdb7c31ef66bec2af7ef30f3ddf01331/opendbc/car/volkswagen/fingerprints.py#L893",
+    "https://github.com/bri3d/VW_Flash/blob/293f46d782bae2ced930497889b71eb782f122cb/lib/modules/dq250mqb.py#L4",
+]
+
+[[modules]]
+name = "awd"
+label = "All-wheel drive clutch (quattro cars only)"
+tx = "70F"
+rx = "779"
+pins = "6/14"
+safety = true
+codes = true
+evidence = "reported"
+origin = "BSD-2-Clause"
+# It acts on how the car holds the road, so it gives fault codes only. VW_Flash is a tool for the
+# units of this platform and names the Gen 5 Haldex among them.
+sources = [
+    "https://github.com/bri3d/VW_Flash/blob/293f46d782bae2ced930497889b71eb782f122cb/lib/modules/haldex4motion.py#L3",
+    "https://github.com/OBDb/Audi-A3/blob/06eb702a69b2780d59950299a7bd0c8f2bc34ffc/signalsets/v3/default.json#L13",
+]
+
+[[modules]]
+name = "gateway"
+label = "Diagnostic gateway"
+tx = "710"
+rx = "77A"
+pins = "6/14"
+safety = false
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3/blob/2970bce242925df88222a9bceeef143149cfa46c/vehicle/OVMS.V3/components/vehicle_vwegolf/src/vehicle_vwegolf.h#L107-L108",
+    "https://github.com/OBDb/Audi-A3/blob/06eb702a69b2780d59950299a7bd0c8f2bc34ffc/signalsets/v3/default.json#L53",
+    "https://github.com/OBDb/Audi-Q2/blob/569f0f7056076ae4f58fcdfbc91483a670aa0488/signalsets/v3/default.json#L12",
+]
+
+[[modules]]
+name = "cluster"
+label = "Instrument cluster"
+tx = "714"
+rx = "77E"
+pins = "6/14"
+safety = false
+codes = true
+evidence = "reported"
+origin = "fact"
+# The last source is about a related car of the group, the VW e-Up.
+sources = [
+    "https://github.com/OBDb/Audi-A3/blob/06eb702a69b2780d59950299a7bd0c8f2bc34ffc/signalsets/v3/default.json#L253",
+    "https://github.com/OBDb/Audi-Q2/blob/569f0f7056076ae4f58fcdfbc91483a670aa0488/signalsets/v3/default.json#L197",
+    "https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3/blob/2970bce242925df88222a9bceeef143149cfa46c/vehicle/OVMS.V3/components/vehicle_vweup/src/vweup_obd.h#L48-L49",
+]
+
+[[modules]]
+name = "climate"
+label = "Climate control"
+tx = "746"
+rx = "7B0"
+pins = "6/14"
+safety = false
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/OBDb/Audi-A3/blob/06eb702a69b2780d59950299a7bd0c8f2bc34ffc/signalsets/v3/default.json#L317",
+    "https://github.com/OBDb/Audi-Q2/blob/569f0f7056076ae4f58fcdfbc91483a670aa0488/signalsets/v3/default.json#L221",
+]
+
+[[modules]]
+name = "body"
+label = "Central electronics"
+tx = "70E"
+rx = "778"
+pins = "6/14"
+safety = false
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "fact"
+# The last source gives the address as an assumption to be checked on the car.
+sources = [
+    "https://github.com/OBDb/Audi-A3/blob/06eb702a69b2780d59950299a7bd0c8f2bc34ffc/signalsets/v3/default.json#L9",
+    "https://github.com/OBDb/Audi-Q2/blob/569f0f7056076ae4f58fcdfbc91483a670aa0488/signalsets/v3/default.json#L3",
+    "https://github.com/ondrasalek/obd-studio/blob/4e852ab23144cbf0c717c53472f75a41a073aec4/docs/OBDLINK_EX.md?plain=1#L72-L91",
+]
+
+[[modules]]
+name = "steering"
+label = "Power steering"
+tx = "712"
+rx = "77C"
+pins = "6/14"
+safety = true
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/commaai/opendbc/blob/38bf7e4dfdb7c31ef66bec2af7ef30f3ddf01331/opendbc/car/volkswagen/fingerprints.py#L931",
+    "https://github.com/OBDb/Audi-A3/blob/06eb702a69b2780d59950299a7bd0c8f2bc34ffc/signalsets/v3/default.json#L183",
+    "https://github.com/OBDb/Audi-Q2/blob/569f0f7056076ae4f58fcdfbc91483a670aa0488/signalsets/v3/default.json#L108",
+]

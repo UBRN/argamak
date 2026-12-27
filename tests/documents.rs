@@ -13,11 +13,12 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(root().join(name)).unwrap()
 }
 
-const DOCUMENTS: [&str; 10] = [
+const DOCUMENTS: [&str; 11] = [
     "README.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
     "THIRD_PARTY.md",
+    "docs/CARPLAY.md",
     "docs/DESIGN.md",
     "docs/FIRST_READ.md",
     "docs/KNOWLEDGE.md",

@@ -58,6 +58,7 @@ The file:
 | `notes` | yes | what a user should know |
 | `serial_note` | no | wiring advice, shown with results from a real car |
 | `obd_note` | no | what to say when the car does not answer standard OBD |
+| `carplay_unit` | no | **BMW and MINI only:** the name a diagnostic tool shows for the head unit that `headunit check` looks at ([CARPLAY.md](CARPLAY.md)). A test rejects it in any other brand's folder |
 
 One `[[modules]]` block for each control unit, with `sources`, `origin` and `evidence`:
 

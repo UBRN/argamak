@@ -1,0 +1,8 @@
+# Opel and Vauxhall Corsa D: standard OBD-II only.
+# CAN 11-bit, 500 kbit/s according to one public page:
+# https://www.klavkarr.com/compatible/opel-corsad-43000123
+id = "opel-corsa-d"
+name = "Opel/Vauxhall Corsa D, 2006 to 2014"
+status = "unverified"
+notes = "Standard OBD-II only: fault codes and live values from the emission related modules. No module address for this car has a public source that argamak may use."
+obd_note = "Check that the ignition is on and the adapter is seated. Body, cluster and climate are on a single-wire bus that this adapter cannot reach."

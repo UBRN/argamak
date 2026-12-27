@@ -17,6 +17,7 @@ cars; every client uses the same core. Brand knowledge lives in data files, not 
 3. "No answer" is an error, never "no faults". Missing data is null with a reason, never zero. "No codes" is reported only
    when every control unit that is known to respond gave a complete, valid, empty list.
 4. Every result says where it came from: `source` is `simulator` or `vehicle`. Simulated data is never unlabelled.
+   A result about a file that a person brings, the head unit check, says `file`: nothing shows where it came from.
 5. Identity data (VIN and any field a profile marks `identity = true`) is masked by default in every output. Only the
    CLI has `--show-identity`. MCP has no way to unmask.
 6. Connecting to a real port is explicit: `--port /dev/cu.X`. The default target is the simulator. There is no auto-connect
@@ -39,6 +40,13 @@ a module without a public source is left out.
   by identification). Diagnostic line on OBD pins 3/8; an adapter listening on 6/14 needs a bridge cable. Status: unverified.
 - `volvo-spa`: Volvo XC60 2018 and relatives. Standard OBD-II, and identification of listed modules over 29-bit CAN.
   Status: unverified.
+- `audi-mqb`, `audi-b8`, `audi-c7`: Audi A3 (8V) and Q2; A4 (B8), A5 and Q5 (8R); A6 and A7 (C7). Fault codes and, for
+  some units, identification, over plain 11-bit CAN. Whether most units answer a request for their codes is assumed
+  from the standard. Status: unverified.
+- `opel-corsa-d`: standard OBD-II only; no module address has a public source that may be used.
+- `bmw-fg`, `mini-f`: standard OBD-II only, since single units need an addressing with an extra address byte that
+  Argamak does not have. A locked car is not asked: an armed alarm can go off. These two also name the head unit for
+  `headunit` ([CARPLAY.md](CARPLAY.md)). Status: unverified.
 
 Zone definitions are read at run time from a PyPSADiag checkout given by `--zones-dir` or `ARGAMAK_ZONES_DIR`. Those files
 are GPL-2.0 and are not copied into this repository; tests use small hand-written fixtures in the same format.
@@ -55,6 +63,7 @@ are GPL-2.0 and are not copied into this repository; tests use small hand-writte
 | Decode zones of one module | `argamak zones <module> [--zone ID]` | `read_zones` |
 | Save all readable zones to a new file | `argamak backup <module> --out DIR` | not in MCP |
 | Compare two backups offline | `argamak diff A B` | not in MCP |
+| Check a head unit for CarPlay, offline, BMW and MINI only | `argamak headunit collect`, `headunit check FILE` | not in MCP |
 | Identify a module | `argamak identify <module>` | `identify` |
 | Plan one change | `argamak plan <module> <zone> <field> <value>` | `create_plan`, `show_plan` |
 | Plan a restore | `argamak plan-restore <module> <zone> --from SNAPSHOT` | not in MCP |
@@ -177,4 +186,5 @@ No GPL, AGPL, non-commercial or unlicensed code or data enters this repository. 
 
 ## Later, each its own decision
 
-Writing to a real car, DoIP, a full-screen terminal interface, other brands.
+Writing to a real car, DoIP, a full-screen terminal interface, other brands, single control units of a BMW or MINI,
+CarPlay beyond the check of a head unit.

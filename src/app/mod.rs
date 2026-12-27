@@ -13,6 +13,7 @@ mod args;
 mod change_text;
 mod changing;
 pub mod cli;
+mod headunit_text;
 mod mcp;
 mod terminal;
 mod text;

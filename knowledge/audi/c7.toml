@@ -1,0 +1,99 @@
+# Audi A6 and A7 (C7).
+#
+# How to read and add entries: docs/KNOWLEDGE.md. The addresses were read on one 2014 A7. The units
+# for safety (brakes, airbag, power steering, front radar, parking brake) are left out: the second
+# source for them is weak or about another car.
+
+id = "audi-c7"
+name = "Audi A6 and A7 (C7)"
+status = "unverified"
+notes = "Addresses were read on one 2014 A7 by another project; none of this was tried on a car by this project. Comfort and infotainment units did not answer there. That project saw the gearbox and gateway units answer the request for fault codes; for the others this is assumed from the diagnostic standard."
+serial_note = "Audi modules are asked through the gateway on OBD pins 6/14."
+obd_note = "Check that the ignition is on and the adapter is seated. A newer car may answer standard OBD on 29-bit identifiers only, which argamak cannot read yet (not verified for Audi)."
+
+[[modules]]
+name = "engine"
+label = "Engine control"
+tx = "7E0"
+rx = "7E8"
+pins = "6/14"
+safety = false
+# No F18C: these two units did not answer it in the recorded reads of that car.
+identify = ["F187", "F189", "F191", "F197"]
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/DaSonOfPoseidon/OBDCracker/blob/c1c55931330b8e50883292bff4e7c2fd9be2a080/crates/obdcracker-profile/profiles/audi-a7-c7.toml#L44-L47",
+    "https://github.com/bri3d/VW_Flash/blob/293f46d782bae2ced930497889b71eb782f122cb/lib/constants.py#L77",
+]
+
+[[modules]]
+name = "gearbox"
+label = "Transmission control"
+tx = "7E1"
+rx = "7E9"
+pins = "6/14"
+safety = false
+# No F18C: these two units did not answer it in the recorded reads of that car.
+identify = ["F187", "F189", "F191", "F197"]
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/DaSonOfPoseidon/OBDCracker/blob/c1c55931330b8e50883292bff4e7c2fd9be2a080/crates/obdcracker-profile/profiles/audi-a7-c7.toml#L112-L113",
+    "https://github.com/bri3d/VW_Flash/blob/293f46d782bae2ced930497889b71eb782f122cb/lib/modules/dq250mqb.py#L4",
+]
+
+[[modules]]
+name = "gateway"
+label = "Diagnostic gateway"
+tx = "710"
+rx = "77A"
+pins = "6/14"
+safety = false
+identify = ["F187", "F189", "F191", "F197", "F18C"]
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/DaSonOfPoseidon/OBDCracker/blob/c1c55931330b8e50883292bff4e7c2fd9be2a080/crates/obdcracker-profile/profiles/audi-a7-c7.toml#L172-L173",
+    "https://github.com/OBDb/Audi-A6/blob/6bf86c85b9406e6a45ffb013b7c1468a501d5273/signalsets/v3/default.json#L27",
+]
+
+[[modules]]
+name = "cluster"
+label = "Instrument cluster"
+tx = "714"
+rx = "77E"
+pins = "6/14"
+safety = false
+identify = ["F187", "F189", "F191", "F197", "F18C"]
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/DaSonOfPoseidon/OBDCracker/blob/c1c55931330b8e50883292bff4e7c2fd9be2a080/crates/obdcracker-profile/profiles/audi-a7-c7.toml#L261-L264",
+    "https://github.com/OBDb/Audi-A6/blob/6bf86c85b9406e6a45ffb013b7c1468a501d5273/signalsets/v3/default.json#L130",
+]
+
+[[modules]]
+name = "climate"
+label = "Climate control"
+tx = "746"
+rx = "7B0"
+pins = "6/14"
+safety = false
+identify = ["F187", "F189", "F191", "F197", "F18C"]
+identity = ["F17C", "F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "MIT"
+sources = [
+    "https://github.com/DaSonOfPoseidon/OBDCracker/blob/c1c55931330b8e50883292bff4e7c2fd9be2a080/crates/obdcracker-profile/profiles/audi-a7-c7.toml#L1081-L1084",
+    "https://github.com/OBDb/Audi-A6/blob/6bf86c85b9406e6a45ffb013b7c1468a501d5273/signalsets/v3/default.json#L202",
+]

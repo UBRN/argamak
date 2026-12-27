@@ -5,6 +5,7 @@ mod backup;
 mod choice;
 mod diff;
 mod faults;
+pub mod headunit;
 mod identify;
 mod live;
 mod module_faults;
