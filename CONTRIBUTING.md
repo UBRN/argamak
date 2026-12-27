@@ -32,14 +32,22 @@ either. "It is on GitHub" is not a licence.
 No one has tried Argamak on a real car yet. A report that says "it did not connect" already helps.
 
 1. Read [docs/SAFETY.md](docs/SAFETY.md), including the list of cars you should not connect to.
-2. Run `status` first. Go on only if it looks right.
-3. Let Argamak write the report. It tries what can be read and says what answered and what did not, without values,
-   fault codes or identity data. Name the modules you want to be asked; there is no scan:
+2. Build the program with `cargo build --release`, plug the adapter in, and find its port with
+   `./target/release/argamak ports`.
+3. Ask for the status first, with your port and the profile of your car (`generic-obd` when it has none):
 
-        argamak --port /dev/cu.X --profile psa-aee2010 report \
+        ./target/release/argamak --port /dev/cu.X --profile psa-aee2010 status
+
+   If the adapter gives no readable answer, add `--baud 115200`. Go on only if the output says `source: vehicle`.
+   Without `--port` it is the simulator that answers.
+4. Let Argamak write the report. It tries the standard fault codes and live values, and says what answered and what did
+   not, without values, fault codes or identity data. Name the modules you want to be asked; there is no scan. Each is
+   asked what it is and for its fault codes, not for its settings:
+
+        ./target/release/argamak --port /dev/cu.X --profile psa-aee2010 report \
             --car "Opel Corsa F" --year 2021 --adapter "name on the adapter" --module bsi
 
-4. Read the text, open a "car test report" issue and paste it. Say what you compared it with.
+5. Read the text, open a "car test report" issue and paste it. Say what you compared it with.
 
 ## Privacy
 

@@ -395,7 +395,7 @@ fn an_error_about_the_store_does_not_say_where_it_is() {
 #[test]
 fn an_error_about_a_linked_store_directory_does_not_say_where_it_leads() {
     let store = scratch("mcp-linked");
-    let elsewhere = scratch("mcp-backup-of-jane");
+    let elsewhere = scratch("mcp-backup-of-somebody");
     std::os::unix::fs::symlink(&elsewhere, store.join("second")).unwrap();
     // A directory where a file has to be.
     std::fs::create_dir(elsewhere.join("journal.log")).unwrap();
@@ -404,7 +404,7 @@ fn an_error_about_a_linked_store_directory_does_not_say_where_it_leads() {
     let error = mcp.call("create_plan", plan_arguments(None));
     let text = error.to_string();
     assert!(
-        !text.contains("jane") && text.contains("journal.log"),
+        !text.contains("somebody") && text.contains("journal.log"),
         "{text}"
     );
     std::fs::remove_dir_all(store).unwrap();

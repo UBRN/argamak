@@ -76,8 +76,12 @@ And the settings of the multimedia unit, with the small invented definitions tha
       hidden: may identify the car or a person (--show-identity shows it)
     note: profile psa-aee2010 is unverified: its decoded values have not been confirmed on a car by this project; check them against the car
 
-Try `zones bsi` too. The simulated body computer refuses one zone and stays silent on another, so you can see how
-Argamak says that it does not know.
+Try the body computer too. It refuses one zone and stays silent on another, so you can see how Argamak says that it
+does not know:
+
+    ./target/release/argamak --profile psa-aee2010 --zones-dir tests/fixtures/zones zones bsi
+
+Without `--zones-dir` this command stops: the definitions also say which zones there are.
 
 ## 5. Change a setting, and take it back
 

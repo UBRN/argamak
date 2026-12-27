@@ -59,6 +59,10 @@ fn no_document_has_a_long_dash() {
     }
 }
 
+fn is_command(block: &[String]) -> bool {
+    block[0].starts_with("./target/release/argamak")
+}
+
 /// The indented blocks of docs/TRY.md that start with the program, each with the block after it.
 fn examples(text: &str) -> Vec<(String, Vec<String>)> {
     let mut blocks: Vec<Vec<String>> = vec![vec![]];
@@ -72,7 +76,8 @@ fn examples(text: &str) -> Vec<(String, Vec<String>)> {
     blocks.retain(|block| !block.is_empty());
     blocks
         .windows(2)
-        .filter(|pair| pair[0][0].starts_with("./target/release/argamak") && pair[1][0] != "(text)")
+        // A command that is followed by another command shows no output.
+        .filter(|pair| is_command(&pair[0]) && !is_command(&pair[1]) && pair[1][0] != "(text)")
         .map(|pair| (pair[0].join(" "), pair[1].clone()))
         .collect()
 }

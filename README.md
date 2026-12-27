@@ -57,13 +57,13 @@ profile lists. Any other car gets an error that says so.
 | `dtc [--module NAME]` | stored, pending and permanent fault codes, or the codes of one module |
 | `live [NAMES] [--samples N]` | live values with minimum, maximum and mean |
 | `identify MODULE` | what one module says it is |
-| `zones MODULE [--zone ID]` | the settings of one module, decoded where definitions fit |
-| `backup MODULE --out DIR` | saves the raw settings to a new file, without identity data |
+| `zones MODULE [--zone ID]` | the settings of one module, decoded; needs `--zones-dir`, see [Cars](#cars) |
+| `backup MODULE --out DIR` | saves the raw settings to a new file, without identity data; needs `--zones-dir` too |
 | `diff A B` | compares two backups, without a car |
 | `report --car .. --year .. --adapter ..` | a short text about one car for a public test report |
 | `plan MODULE ZONE SETTING VALUE` | plans one change; changes nothing |
 | `plan-restore MODULE ZONE --from SNAPSHOT` | plans to put one zone back; changes nothing |
-| `apply PLAN`, `undo` | makes a planned change, takes the last one back |
+| `apply PLAN`, `undo` | makes a planned change, takes the last one back; a second `undo` takes the first back |
 | `restore [SNAPSHOT]` | lists the snapshots, or puts a unit back zone by zone |
 | `recover [--accept ZONE]` | finds out how an interrupted change ended |
 | `mcp` | the MCP server on stdio |
@@ -79,7 +79,8 @@ structure as the MCP tools, and errors as JSON with `source` and `error`.
 
 "No codes" is said only when every control unit that is known to be there gave a complete, empty list. What could not
 be read is an error or `null`, never a zero. Exit status: 0 everything asked for was read or done, 3 a part of it was
-not and the output says which, 1 the command failed, 2 the arguments were wrong.
+not and the output says which, 1 the command failed, 2 the arguments were wrong. `report` ends with 0 also when the
+car did not answer, because that is what it is there to say.
 
 On macOS the program that starts Argamak needs the Bluetooth permission for `--ble` (System Settings, Privacy &
 Security, Bluetooth). An application that does not ask for it can be ended by the system as soon as Bluetooth starts;
@@ -92,10 +93,11 @@ use a serial port there.
     argamak undo
 
 A plan changes exactly one setting of one zone. It rests on a snapshot of every known zone that was read twice and
-saved in two places. `apply` shows the plan and asks you to type a phrase with the zone and the new value. Then it
+saved twice. `apply` shows the plan and asks you to type a phrase with the zone and the new value. Then it
 checks the voltage, that the car stands still and that the engine is off, writes once, reads the value back, and
 compares every other zone and the fault codes with the snapshot. If the connection breaks, the change stays open and
-nothing new can be planned until `recover` has read what the unit holds.
+nothing new can be planned until `recover` has read what the unit holds. To go further back than one change, use
+`restore` with the name of a snapshot. It asks for each zone apart.
 
 `apply`, `undo`, `restore` and `recover` need a person at a terminal. An MCP client can create and show plans and
 nothing more. With `--port` or `--ble` all of these commands stop with an explanation: a serial or Bluetooth link has
@@ -109,7 +111,9 @@ emissions, vehicle identity and equipment are on a second, separate list of what
 be known for exactly the kind of unit that is there; its identification is checked first.
 
 Snapshots, the journal, plans and the memory of the simulated car are kept in `~/.argamak` (or `--store DIR`),
-readable by you only. Snapshots hold the serial number of the unit and the VIN: do not share them. Delete
+readable by you only. Both copies of a snapshot are there, in `first` and `second`, so they do not help when that disk
+is lost. A file made by `backup` is something else: it is for comparing and cannot be restored, because it does not say
+which unit it is from. Snapshots hold the serial number of the unit and the VIN: do not share them. Delete
 `~/.argamak/simulator.json` for a new simulated car.
 
 ## MCP
@@ -165,8 +169,9 @@ Argamak cannot read yet; `identify` still works.
 
 **Settings, decoded.** The meaning of the bytes comes from a copy of
 [PyPSADiag](https://github.com/Barracuda09/PyPSADiag) that you download yourself and name with `--zones-dir` or
-`ARGAMAK_ZONES_DIR`. Those files are GPL-2.0, so none of them is part of this repository. Without them you see raw
-bytes. The files in `tests/fixtures/zones` are invented for the simulator.
+`ARGAMAK_ZONES_DIR`. Those files are GPL-2.0, so none of them is part of this repository. They also say which zones
+there are, so without them `zones` and `backup` stop with an explanation; everything else works. The files in
+`tests/fixtures/zones` are invented for the simulator.
 
 A VIN or serial number is hidden unless you ask with `--show-identity`. That works by rules and can miss something:
 read an output before you share it.

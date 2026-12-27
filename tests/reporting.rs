@@ -219,13 +219,16 @@ fn an_adapter_that_drops_out_does_not_put_its_name_into_the_report() {
         opened += 1;
         match opened {
             1 => Ok(vehicle(&[]) as Box<dyn Transport>),
-            _ => Err("cannot open /dev/cu.usbserial-JANE: gone".to_owned()),
+            _ => Err("cannot open /dev/cu.usbserial-SOMEBODY: gone".to_owned()),
         }
     };
     let modules = ["bsi".to_owned()];
     let report = read::test_report(&psa(), about(), &modules, &mut open).unwrap();
     let text = serde_json::to_string(&report).unwrap();
-    assert!(!text.contains("JANE") && !text.contains("/dev"), "{text}");
+    assert!(
+        !text.contains("SOMEBODY") && !text.contains("/dev"),
+        "{text}"
+    );
     assert!(
         found(&report, "fault codes").detail.contains("again"),
         "{text}"

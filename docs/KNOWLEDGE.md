@@ -77,9 +77,9 @@ One `[[modules]]` block for each control unit, with `sources`, `origin` and `evi
 Every module of a file has a name and addresses of its own.
 
 A module that comes in several kinds has `[[modules.variants]]` blocks instead of `zone_file`, each with `sources`,
-`origin` and `evidence`. How a unit shows its kind and how it is unlocked is known to the program for **PSA units only**:
-the bytes of F080 below are where PSA puts them, and a `coding_key` is for the PSA answer to a seed. Units of another
-brand need a change in the program first; open an issue. No two kinds of a module may fit the same unit.
+`origin` and `evidence`. How a unit shows its kind and how it is unlocked is known to the program for **PSA units
+only**: the bytes of F080 below are where PSA puts them, and a `coding_key` is for the PSA answer to a seed. Units of
+another brand need a change in the program first; open an issue. No two kinds of a module may fit the same unit.
 
 | Field | Needed | Meaning |
 |---|---|---|

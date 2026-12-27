@@ -70,7 +70,7 @@ pub enum Command {
         #[arg(long, default_value_t = 1)]
         samples: u32,
     },
-    /// Decode the zones of one module
+    /// Decode the zones of one module; needs --zones-dir
     Zones {
         module: String,
         /// One zone id, four hex digits
@@ -80,7 +80,8 @@ pub enum Command {
         #[arg(long)]
         show_identity: bool,
     },
-    /// Save all readable zones of a module to a new file
+    /// Save all readable zones of a module to a new file for comparing; needs
+    /// --zones-dir
     Backup {
         module: String,
         #[arg(long)]
@@ -127,8 +128,8 @@ pub enum Command {
         #[arg(long, value_name = "ZONE")]
         accept: Vec<String>,
     },
-    /// Try what can be read and write a short text about this car for a public
-    /// test report, without identity data
+    /// Try the standard codes and values, and the named modules, and write a short
+    /// text about this car for a public test report, without identity data
     Report {
         /// Make and model, without a VIN or a plate
         #[arg(long)]
