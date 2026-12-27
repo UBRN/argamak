@@ -1,0 +1,53 @@
+name: Car knowledge
+description: A module address, an identification rule or another fact about a car.
+title: "Car knowledge: <make, model, years>"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No Rust is needed. [docs/KNOWLEDGE.md](../blob/HEAD/docs/KNOWLEDGE.md) explains the fields.
+
+        **This issue is public.** No VIN, licence plate, serial number or name.
+  - type: input
+    id: car
+    attributes:
+      label: Car
+      description: Make, model and the model years you believe this applies to.
+    validations:
+      required: true
+  - type: textarea
+    id: fact
+    attributes:
+      label: What you know
+      description: For example "body computer answers on 7A8 when asked on 7A0". Do not paste tables or files from another project.
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Source link
+      description: A public page or file that says this. If you saw it on your own car, write "own car".
+    validations:
+      required: true
+  - type: input
+    id: origin
+    attributes:
+      label: Licence of the source
+      description: For example MIT, Apache-2.0, "my own observation", or "none stated".
+    validations:
+      required: true
+  - type: dropdown
+    id: evidence
+    attributes:
+      label: Evidence level
+      options:
+        - documented (a public source says it)
+        - reported (someone says it worked on a car)
+        - confirmed (I saw it, and I give car, year, adapter and date)
+    validations:
+      required: true
+  - type: textarea
+    id: confirmation
+    attributes:
+      label: Car, year, adapter and date
+      description: Needed for "confirmed".

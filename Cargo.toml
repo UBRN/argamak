@@ -2,6 +2,7 @@
 name = "argamak"
 version = "0.0.1"
 edition = "2024"
+rust-version = "1.89"
 description = "Read-only middle layer between a car and its command line and MCP clients"
 license = "MIT"
 publish = false

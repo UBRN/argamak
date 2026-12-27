@@ -1,0 +1,82 @@
+# Contributing
+
+Knowing a car is as useful here as knowing Rust. You can help with:
+
+| You have | Do this | Rust needed |
+|---|---|---|
+| a car and an adapter | send a test report | no |
+| a fact about a car | open a "car knowledge" issue, or add a profile ([docs/KNOWLEDGE.md](docs/KNOWLEDGE.md)) | no |
+| something that went wrong | open a bug report | no |
+| a change to the program | open a pull request | yes |
+
+New here? Start with [docs/TRY.md](docs/TRY.md). It needs no car.
+
+## The licence rule
+
+Argamak is released under the MIT licence, and what you send is released under it too.
+
+**Nothing from GPL, AGPL, Creative Commons non-commercial or unlicensed projects enters this repository.** Do not
+copy code, data files, tables or lists from them, and do not copy from MPL or other Creative Commons projects
+either. "It is on GitHub" is not a licence.
+
+- Code ported from a permissive project (MIT, Apache-2.0, BSD) keeps its notice in `THIRD_PARTY.md`.
+- Every project that code, ideas or facts came from is listed under Sources in the README.
+- The README lists a few single facts, such as a module address, seen in projects with other licences and marked
+  "facts only". If your source is one of these, say so in the pull request. The maintainer decides before anything
+  is merged.
+- Zone definitions from PyPSADiag are GPL-2.0. Argamak reads them from your own copy at run time. Never add them,
+  or a part of them, here.
+
+## Test reports
+
+No one has tried Argamak on a real car yet. A report that says "it did not connect" already helps.
+
+1. Read [docs/SAFETY.md](docs/SAFETY.md), including the list of cars you should not connect to.
+2. Run `status` first. Go on only if it looks right.
+3. Run `dtc` and `live`, and for a car with a profile `identify` and `dtc --module` as the README shows.
+4. Open a "car test report" issue and paste the output.
+
+A command that writes the report for you (`argamak report`) is planned. Until then you copy the output by hand.
+
+## Privacy
+
+Everything in the repository and its issues is public and hard to take back.
+
+- Never post a VIN, licence plate, serial number, name, address or location.
+- Do not use `--show-identity` for output you share.
+- Argamak hides identity data by rules that can miss something, so read the text yourself. Check raw hex,
+  backup files and file paths that contain your user name.
+- A commit carries your name and e-mail address. Use what you are happy to publish; GitHub offers a private
+  `noreply` address.
+
+## Changing the code
+
+[docs/DESIGN.md](docs/DESIGN.md) is the contract. Its rules under "Rules that do not change without a new design
+decision" are not changed by a pull request: open an issue first.
+
+Before you send a change:
+
+    cargo fmt --check
+    cargo clippy --locked --all-targets -- -D warnings
+    cargo test --locked
+    cargo deny check        # optional here, needs `cargo install cargo-deny`; CI runs it
+
+You need Rust 1.89 or newer. On Debian or Ubuntu also `pkg-config`, `libdbus-1-dev` and `libudev-dev`.
+
+- A bug fix or a change of behaviour starts with a test that fails for that reason. Then make it pass.
+- Tests use the simulator and invented data. A test never opens a serial or Bluetooth device.
+- One subject per file, names a car owner would recognise, comments that say why.
+- An error tells the person what to do next.
+- No code for features that do not exist yet.
+
+## How a change is reviewed
+
+1. CI runs format, lint and tests on macOS and Linux, a build with the oldest supported Rust, and the licence and
+   advisory check.
+2. A maintainer reads the change: does the test fail without it, is every new source named and allowed, is any
+   identity data in it, do the docs still tell the truth.
+3. Changes to what may be sent to a car (the guard, adapter commands, transports, profiles) and to what is hidden
+   get the closest reading. Expect questions about the source and about what happens when the reply is damaged or
+   never comes.
+
+A car fact is merged as `unverified` until a test report confirms it on a real car.

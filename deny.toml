@@ -1,0 +1,23 @@
+# What may be built into Argamak. Checked in CI, and by `cargo deny check`.
+# The rule behind it is in docs/DESIGN.md: no GPL, AGPL, non-commercial or
+# unlicensed code. A crate that offers a choice of licences passes when one of
+# the choices is listed here.
+
+[graph]
+# The systems that are built. Windows is not supported.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+]
+
+[licenses]
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+# serialport is used unmodified. Its licence covers its own files only, so no
+# other crate gets this permission without a decision of its own.
+exceptions = [{ crate = "serialport", allow = ["MPL-2.0"] }]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
