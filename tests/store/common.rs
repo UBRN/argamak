@@ -1,8 +1,8 @@
 //! Two store directories and what goes into them.
 
 #![allow(dead_code)]
-use argamak::store::Store;
-use argamak::store::{FaultRead, Plan, Snapshot, UnitId, ZoneRead};
+use argamak::store::ChangeState;
+use argamak::store::{Entry, FaultRead, Plan, Snapshot, Store, UnitId, ZoneRead};
 use std::path::{Path, PathBuf};
 
 pub const SERIAL: &str = "SERIAL-0042-IDENTITY";
@@ -96,4 +96,26 @@ pub fn flip_last_digit(path: &Path) {
     let at = data.iter().rposition(u8::is_ascii_digit).unwrap();
     data[at] = if data[at] == b'9' { b'8' } else { data[at] + 1 };
     std::fs::write(path, data).unwrap();
+}
+
+/// The state of each open entry; `None` for a damaged line.
+pub fn states(store: &Store) -> Vec<Option<ChangeState>> {
+    store
+        .open_entries()
+        .unwrap()
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::Change { state, .. } => Some(state),
+            Entry::Damaged { .. } => None,
+        })
+        .collect()
+}
+
+/// Larger than any file size limit used here.
+pub fn large_snapshot(taken_at: u64) -> Snapshot {
+    let mut large = snapshot(SERIAL, taken_at, true);
+    large
+        .zones
+        .insert(0x2200, ZoneRead::Bytes(vec![0xA5; 200_000]));
+    large
 }
