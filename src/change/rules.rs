@@ -2,8 +2,8 @@
 //! zones are watched while that happens.
 
 use super::setting;
-use super::{Kind, Mark, Rules};
-use crate::common::ZoneId;
+use super::{Change, Kind, Mark, Rules};
+use crate::common::{ZoneId, clean};
 use crate::knowledge::definitions::ZoneFile;
 use crate::knowledge::{
     Field, Module, Never, Profile, SERIAL_NUMBER, VARIANT_IDENTIFIER, Variant, never_changed,
@@ -47,6 +47,42 @@ impl Rules {
             volatile: module.live.iter().copied().collect(),
             encode,
             decode,
+        }
+    }
+
+    /// Says what there is to choose from, where a person or an assistant took a wrong name. Whether the
+    /// zone may be changed at all is judged by the plan.
+    pub(super) fn known_names(&self, change: &Change) -> Result<(), String> {
+        let fields: Vec<&Field> = self
+            .fields
+            .iter()
+            .filter(|f| f.zone == change.zone)
+            .collect();
+        let Some(field) = fields.iter().find(|field| field.name == change.field) else {
+            let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
+            return match names.is_empty() {
+                true => Ok(()),
+                false => Err(format!(
+                    "zone {:04X} has no setting named \"{}\"; it has: {}",
+                    change.zone,
+                    clean(&change.field),
+                    names.join(", ")
+                )),
+            };
+        };
+        let choices: Vec<&str> = field
+            .choices
+            .iter()
+            .map(|choice| choice.name.as_str())
+            .collect();
+        match choices.contains(&change.choice.as_str()) {
+            true => Ok(()),
+            false => Err(format!(
+                "{} cannot be \"{}\"; choose from: {}",
+                field.name,
+                clean(&change.choice),
+                choices.join(", ")
+            )),
         }
     }
 

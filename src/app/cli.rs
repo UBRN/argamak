@@ -1,7 +1,7 @@
 //! The `argamak` command line: checks the arguments, runs one operation, prints one result.
 
 use super::args::{Cli, Command};
-use super::{mcp, text};
+use super::{Start, change_text, changing, mcp, text};
 use crate::car::Config;
 use crate::common::{Source, clean};
 use crate::knowledge;
@@ -9,6 +9,7 @@ use crate::link::Target;
 use crate::read;
 use clap::Parser;
 use serde::Serialize;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn target(cli: &Cli) -> Target {
@@ -18,11 +19,20 @@ fn target(cli: &Cli) -> Target {
             speed: cli.baud,
         },
         (None, Some(name)) => Target::Ble { name: name.clone() },
-        (None, None) => Target::Simulator { memory: None },
+        (None, None) => Target::Simulator {
+            memory: store(cli).map(|store| store.join("simulator.json")),
+        },
     }
 }
 
+/// Where argamak keeps its files.
+fn store(cli: &Cli) -> Option<PathBuf> {
+    let home = || std::env::home_dir().map(|home| home.join(".argamak"));
+    cli.store.clone().or_else(home)
+}
+
 fn run(cli: Cli) -> Result<bool, String> {
+    let store = store(&cli);
     let config = Config {
         target: target(&cli),
         profile: knowledge::load(&cli.profile)?,
@@ -83,12 +93,32 @@ fn run(cli: Cli) -> Result<bool, String> {
             let diff = read::diff(&first, &second, config.zones_dir.as_deref())?;
             print(json, &diff, text::diff)
         }
-        Command::Mcp => mcp::serve(config).map(|()| true),
+        Command::Plan {
+            module,
+            zone,
+            setting,
+            value,
+        } => {
+            let start = Start { config, store };
+            let plan = changing::create_plan(start, &module, &zone, &setting, &value)?;
+            print(json, &plan, change_text::plan)
+        }
+        Command::PlanRestore { module, zone, from } => {
+            let plan = changing::plan_restore(Start { config, store }, &module, &zone, &from)?;
+            print(json, &plan, change_text::plan)
+        }
+        Command::Apply { plan } => changing::apply(Start { config, store }, json, &plan),
+        Command::Undo => changing::undo(Start { config, store }, json),
+        Command::Restore { snapshot } => {
+            changing::restore(Start { config, store }, json, snapshot.as_deref())
+        }
+        Command::Recover { accept } => changing::recover(Start { config, store }, json, &accept),
+        Command::Mcp => mcp::serve(Start { config, store }).map(|()| true),
     }
 }
 
 /// Prints a result. The flag says whether everything asked for was read.
-fn print<T: Serialize>(
+pub(super) fn print<T: Serialize>(
     json: bool,
     value: &T,
     text: impl Fn(&T) -> (String, bool),

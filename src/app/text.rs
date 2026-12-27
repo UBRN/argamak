@@ -21,6 +21,21 @@ pub fn profiles(p: &Profiles) -> (String, bool) {
         let _ = writeln!(out, "  {}", profile.notes);
         for m in &profile.modules {
             let _ = writeln!(out, "  module {}: {}, {}/{}", m.name, m.label, m.tx, m.rx);
+            for kind in m.variants.iter().filter(|kind| !kind.settings.is_empty()) {
+                let _ = writeln!(
+                    out,
+                    "    settings of the kind {}, simulator only:",
+                    kind.name
+                );
+                for s in &kind.settings {
+                    let choices = s.choice_names();
+                    let _ = writeln!(
+                        out,
+                        "      {:04X} {}: {} ({choices})",
+                        s.zone, s.name, s.label
+                    );
+                }
+            }
         }
     }
     (out, true)

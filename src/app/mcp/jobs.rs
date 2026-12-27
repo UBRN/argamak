@@ -2,6 +2,7 @@
 //! the client gave up sends nothing more.
 
 use super::signals;
+use crate::app::{Start, changing};
 use crate::car::Config;
 use crate::common::{Source, parse_zone_id};
 use crate::link::{Line, Transport};
@@ -54,6 +55,21 @@ struct ZoneArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PlanArguments {
+    module: String,
+    zone: String,
+    setting: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShowArguments {
+    plan: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FaultArguments {
     module: Option<String>,
 }
@@ -87,7 +103,7 @@ fn answer<T: serde::Serialize>(
 }
 
 pub type Cancelled = Box<dyn Fn() -> bool + Send>;
-pub type Work = Box<dyn FnOnce(&Config, Cancelled) -> Result<(Value, bool), String> + Send>;
+pub type Work = Box<dyn FnOnce(&Start, Cancelled) -> Result<(Value, bool), String> + Send>;
 
 pub struct Job {
     pub uses_car: bool,
@@ -99,14 +115,15 @@ pub fn car_job(
 ) -> Job {
     Job {
         uses_car: true,
-        work: Box::new(work),
+        work: Box::new(move |start, cancelled| work(&start.config, cancelled)),
     }
 }
 
-fn local_job(work: fn(&Config) -> Result<(Value, bool), String>) -> Job {
+/// A job that sends nothing to a car.
+fn local_job(work: impl FnOnce(&Start) -> Result<(Value, bool), String> + Send + 'static) -> Job {
     Job {
         uses_car: false,
-        work: Box::new(move |config, _| work(config)),
+        work: Box::new(move |start, _| work(start)),
     }
 }
 
@@ -159,12 +176,12 @@ pub fn job(name: &str, arguments: Option<JsonObject>) -> Result<Job, ErrorData> 
     Ok(match name {
         "list_profiles" => {
             parse::<NoArguments>(arguments)?;
-            local_job(|config| answer(Ok(read::profiles(config)), |_| false))
+            local_job(|start| answer(Ok(read::profiles(&start.config)), |_| false))
         }
         "list_ports" => {
             parse::<NoArguments>(arguments)?;
             // Serial ports only: no tool starts a Bluetooth scan.
-            local_job(|config| answer(read::ports(config, false), |_| false))
+            local_job(|start| answer(read::ports(&start.config, false), |_| false))
         }
         "status" => {
             parse::<NoArguments>(arguments)?;
@@ -222,6 +239,28 @@ pub fn job(name: &str, arguments: Option<JsonObject>) -> Result<Job, ErrorData> 
                 let zones = open(config, cancelled)
                     .and_then(|car| read::read_zones(config, car, plan.limited(limit), false));
                 answer(zones, |z| z.zones.iter().all(|zone| !zone.ok))
+            })
+        }
+        "create_plan" => {
+            let args: PlanArguments = parse(arguments)?;
+            Job {
+                uses_car: true,
+                work: Box::new(move |start, cancelled| {
+                    if cancelled() || signals::received() {
+                        return Err("the call was cancelled".into());
+                    }
+                    let (module, zone) = (&args.module, &args.zone);
+                    let start = start.clone();
+                    let plan =
+                        changing::create_plan(start, module, zone, &args.setting, &args.value);
+                    answer(plan, |_| false)
+                }),
+            }
+        }
+        "show_plan" => {
+            let args: ShowArguments = parse(arguments)?;
+            local_job(move |start| {
+                answer(changing::show_plan(start.clone(), &args.plan), |_| false)
             })
         }
         _ => return Err(ErrorData::invalid_params("unknown tool", None)),

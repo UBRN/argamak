@@ -3,8 +3,8 @@
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-/// Read-only access to a car. Without --port or --ble the target is a built-in
-/// simulator.
+/// Reads cars, and changes settings of a simulated one. Without --port or --ble
+/// the target is the built-in simulator.
 #[derive(Parser)]
 #[command(version)]
 pub struct Cli {
@@ -26,6 +26,9 @@ pub struct Cli {
     /// Directory with PyPSADiag zone definitions
     #[arg(long, global = true, env = "ARGAMAK_ZONES_DIR")]
     pub zones_dir: Option<PathBuf>,
+    /// Directory for snapshots, plans and the simulated car; ~/.argamak when left out
+    #[arg(long, global = true, env = "ARGAMAK_STORE")]
+    pub store: Option<PathBuf>,
     /// Print JSON
     #[arg(long, global = true)]
     pub json: bool,
@@ -84,6 +87,38 @@ pub enum Command {
     },
     /// Compare two backups, without a car
     Diff { first: PathBuf, second: PathBuf },
+    /// Plan one change of one setting (simulator only); changes nothing
+    Plan {
+        module: String,
+        /// Zone id, four hex digits
+        zone: String,
+        /// Name of the setting, as `profiles` shows it
+        setting: String,
+        value: String,
+    },
+    /// Plan to put one zone back as it was (simulator only); changes nothing
+    PlanRestore {
+        module: String,
+        /// Zone id, four hex digits
+        zone: String,
+        /// Name of a snapshot; `restore` lists them
+        #[arg(long)]
+        from: String,
+    },
+    /// Apply a plan (simulator only, a person at a terminal)
+    Apply { plan: String },
+    /// Take the last change back (simulator only, a person at a terminal)
+    Undo,
+    /// Put a unit back as it is in a snapshot, zone by zone (simulator only, a
+    /// person at a terminal). Without a name: list the snapshots
+    Restore { snapshot: Option<String> },
+    /// Find out how an interrupted change ended, by reading (simulator only, a
+    /// person at a terminal)
+    Recover {
+        /// Another zone that may differ, because you looked at it; can be repeated
+        #[arg(long, value_name = "ZONE")]
+        accept: Vec<String>,
+    },
     /// Serve MCP on stdio
     Mcp,
 }

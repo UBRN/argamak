@@ -40,6 +40,29 @@ pub fn tools(config: &Config) -> Vec<Tool> {
         Tool::new(name, text, object(schema.clone()))
             .with_annotations(ToolAnnotations::new().read_only(true))
     };
+    let plan = json!({"type": "object", "additionalProperties": false,
+    "required": ["module", "zone", "setting", "value"], "properties": {
+        "module": {"type": "string", "description": "Module name from list_profiles, such as bsi."},
+        "zone": {"type": "string", "pattern": "^[0-9A-Fa-f]{4}$",
+            "description": "Zone id of the setting, from the settings in list_profiles."},
+        "setting": {"type": "string", "description": "Name of the setting, such as welcome_light."},
+        "value": {"type": "string", "description": "Name of one of its choices, such as on."}
+    }});
+    let shown = json!({"type": "object", "additionalProperties": false, "required": ["plan"],
+    "properties": {
+        "plan": {"type": "string", "description": "Name of the plan, from create_plan."}
+    }});
+    // Not marked as reading only: it keeps a snapshot and the plan on this computer.
+    let planning = Tool::new(
+        "create_plan",
+        format!(
+            "Plans one change of one setting of the simulated car and returns the plan. The car is \
+             read, not changed. There is no tool that applies a plan: a person does that in a \
+             terminal with `argamak apply` and types a phrase. Target: {target}."
+        ),
+        object(plan),
+    )
+    .with_annotations(ToolAnnotations::new().read_only(false).destructive(false));
     vec![
         tool(
             "list_profiles",
@@ -78,5 +101,7 @@ pub fn tools(config: &Config) -> Vec<Tool> {
             "What one module says it is. Identity data is hidden.",
             &identify,
         ),
+        planning,
+        tool("show_plan", "A plan that was created before.", &shown),
     ]
 }

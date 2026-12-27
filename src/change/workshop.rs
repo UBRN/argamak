@@ -114,6 +114,7 @@ impl Workshop {
     pub fn plan(&mut self, module: &str, change: &Change) -> Result<PlanView, String> {
         let profile = self.config.profile.id.clone();
         let (planned, notes) = self.at_unit((&profile, module), |bench| {
+            bench.rules.known_names(change)?;
             let context = bench.context()?;
             plan(&mut bench.unit, bench.disk, &bench.rules, &context, change).map_err(text)
         })?;

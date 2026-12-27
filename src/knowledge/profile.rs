@@ -167,7 +167,11 @@ impl Profile {
         found.ok_or_else(|| {
             let names: Vec<&str> = self.modules.iter().map(|m| m.name.as_str()).collect();
             if names.is_empty() {
-                format!("profile {} has no modules", self.id)
+                format!(
+                    "profile {} has no modules; name a car family with --profile (`argamak \
+                     profiles` lists them)",
+                    self.id
+                )
             } else {
                 format!(
                     "unknown module; profile {} has: {}",

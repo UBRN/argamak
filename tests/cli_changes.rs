@@ -1,0 +1,251 @@
+//! The commands that change settings, run as a person would: at a terminal, typing the phrase. The
+//! terminal is a pseudo-terminal; no real port is opened.
+
+use serde_json::Value;
+use serialport::{SerialPort, TTYPort};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+const LIGHT_ON: &str = "change zone 2327 welcome_light to on";
+const LIGHT_OFF: &str = "change zone 2327 welcome_light to off";
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Home {
+        let dir = std::env::temp_dir().join(format!("argamak-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Home(dir)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_argamak"));
+        command
+            .env("ARGAMAK_STORE", self.0.join("store"))
+            .env_remove("ARGAMAK_ZONES_DIR")
+            .args(["--profile", "psa-aee2010"])
+            .args(args);
+        command
+    }
+
+    /// Without a terminal, as a program or an assistant runs it.
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let output = self.run(&[&["--json"], args].concat());
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {errors}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// At a terminal, where these lines are typed. Gives the exit status, stdout, and what the
+    /// person saw beside it.
+    fn typed(&self, args: &[&str], lines: &[&str]) -> (Option<i32>, String, String) {
+        let (mut person, terminal) = TTYPort::pair().unwrap();
+        let open = || {
+            let path = terminal.name().unwrap();
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path);
+            Stdio::from(file.unwrap())
+        };
+        for line in lines {
+            person.write_all(format!("{line}\n").as_bytes()).unwrap();
+        }
+        let mut command = self.command(args);
+        let child = command.stdin(open()).stderr(open()).stdout(Stdio::piped());
+        let output = child.spawn().unwrap().wait_with_output().unwrap();
+        person.set_timeout(Duration::from_millis(200)).unwrap();
+        let mut seen = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while let Ok(read) = person.read(&mut buffer) {
+            seen.extend(&buffer[..read]);
+        }
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (output.status.code(), text(&output.stdout), text(&seen))
+    }
+
+    fn plan(&self, value: &str) -> String {
+        let plan = self.json(&["plan", "bsi", "2327", "welcome_light", value]);
+        assert_eq!(plan["source"], "simulator");
+        plan["plan"].as_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_person_plans_applies_and_undoes() {
+    let home = Home::new("person");
+    let text = home.run(&["plan", "bsi", "2327", "welcome_light", "on"]);
+    let text = String::from_utf8_lossy(&text.stdout).into_owned();
+    for part in [
+        "source: simulator",
+        "off -> on",
+        "00 -> 01",
+        "argamak apply bsi-",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let plan = home.plan("on");
+    let (code, out, seen) = home.typed(&["apply", &plan], &[LIGHT_ON]);
+    assert_eq!(code, Some(0), "{out}{seen}");
+    assert!(
+        out.contains("source: simulator") && out.contains("verified"),
+        "{out}"
+    );
+    // The person sees what will change and what cannot be promised, before typing.
+    for part in ["off -> on", LIGHT_ON, "cannot repair a unit"] {
+        assert!(seen.contains(part), "{part}: {seen}");
+    }
+    let (code, out, _) = home.typed(&["--json", "undo"], &[LIGHT_OFF]);
+    let undone: Value = serde_json::from_str(&out).expect("stdout holds only the result");
+    assert_eq!((code, &undone["state"]), (Some(0), &"verified".into()));
+}
+
+#[test]
+fn the_wrong_phrase_or_none_changes_nothing() {
+    let home = Home::new("wrong");
+    let plan = home.plan("on");
+    for lines in [&["yes"][..], &[""], &[LIGHT_OFF]] {
+        let (code, out, seen) = home.typed(&["apply", &plan], lines);
+        assert_eq!((code, out.as_str()), (Some(1), ""), "{lines:?} {seen}");
+    }
+    let (code, _, _) = home.typed(&["apply", &plan], &[LIGHT_ON]);
+    assert_eq!(code, Some(0), "the plan was still good");
+}
+
+#[test]
+fn a_program_cannot_apply_undo_restore_or_recover() {
+    let home = Home::new("program");
+    let plan = home.plan("on");
+    let snapshot = plan.strip_suffix("-2327").unwrap();
+    for args in [
+        &["apply", &plan][..],
+        &["undo"],
+        &["restore", snapshot],
+        &["recover"],
+    ] {
+        let output = home.run(args);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(errors.contains("a person at a terminal"), "{errors}");
+        // Typing into a pipe is no terminal either.
+        let mut piped = home.command(args);
+        let piped = piped
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut piped = piped.spawn().unwrap();
+        let _ = writeln!(piped.stdin.take().unwrap(), "{LIGHT_ON}");
+        assert_eq!(
+            piped.wait_with_output().unwrap().status.code(),
+            Some(1),
+            "{args:?}"
+        );
+    }
+    let same = home.json(&["plan", "bsi", "2327", "welcome_light", "on"]);
+    assert_eq!(same["old_choice"], "off", "nothing was changed");
+}
+
+#[test]
+fn a_real_adapter_is_refused_with_an_explanation() {
+    let home = Home::new("vehicle");
+    let port = ["--port", "/dev/argamak-no-such-port"];
+    for args in [
+        &["plan", "bsi", "2327", "welcome_light", "on"][..],
+        &["plan-restore", "bsi", "2327", "--from", "x"],
+        &["apply", "x"],
+        &["undo"],
+        &["restore", "x"],
+        &["recover"],
+    ] {
+        let (code, out, seen) = home.typed(&[&port, args].concat(), &[LIGHT_ON]);
+        assert_eq!((code, out.as_str()), (Some(1), ""), "{args:?}: {seen}");
+        assert!(seen.contains("simulator only"), "{args:?}: {seen}");
+        assert!(!seen.contains("cannot open"), "{args:?}: {seen}");
+    }
+    assert!(!home.0.join("store").exists(), "nothing was kept either");
+}
+
+#[test]
+fn a_person_finds_a_snapshot_and_restores_it() {
+    let home = Home::new("restore");
+    let plan = home.plan("on");
+    assert_eq!(home.typed(&["apply", &plan], &[LIGHT_ON]).0, Some(0));
+    let list = home.json(&["restore"]);
+    let original = list["snapshots"][0]["snapshot"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(list["snapshots"][0]["original"], true);
+
+    let back = home.json(&["plan-restore", "bsi", "2327", "--from", &original]);
+    assert_eq!(back["new_bytes"], "00");
+    let phrase = format!("change zone 2327 (whole zone) to {original}");
+    let (code, out, seen) = home.typed(&["restore", &original], &[&phrase]);
+    assert_eq!(code, Some(0), "{out}{seen}");
+    assert!(
+        seen.contains("2327") && out.contains("verified"),
+        "{out}{seen}"
+    );
+
+    // Nothing differs any more, and a file from `backup` is not a snapshot.
+    let (code, out, _) = home.typed(&["restore", &original], &[]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("no zone"), "{out}");
+    let file = home.run(&["plan-restore", "bsi", "2327", "--from", "./backup.json"]);
+    let errors = String::from_utf8_lossy(&file.stderr);
+    assert!(
+        errors.contains("snapshot") && errors.contains("serial number"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_command_without_a_car_family_says_how_to_name_one() {
+    let home = Home::new("no-profile");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_argamak"));
+    let command = command.env("ARGAMAK_STORE", home.0.join("store"));
+    let output = command
+        .args(["plan", "bsi", "2327", "welcome_light", "on"])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("--profile") && errors.contains("argamak profiles"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn recover_with_nothing_open_says_so() {
+    let home = Home::new("recover");
+    home.plan("on");
+    let (code, out, _) = home.typed(&["recover"], &[]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("no change is open"), "{out}");
+}
+
+#[test]
+fn recover_closes_a_torn_journal_line_when_a_person_says_so() {
+    let home = Home::new("torn");
+    home.plan("on");
+    let journal = home.0.join("store/first/journal.log");
+    std::fs::write(&journal, b"0123 cut off").unwrap();
+    let refused = home.run(&["plan", "bsi", "2327", "welcome_light", "on"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("run recover"));
+    let (code, _, seen) = home.typed(&["recover"], &["close the damaged lines as unknown"]);
+    assert_eq!(code, Some(0), "{seen}");
+    home.plan("on");
+}

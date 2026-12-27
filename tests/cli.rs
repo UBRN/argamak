@@ -5,8 +5,11 @@ use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {
     let zones = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/zones");
+    // No store there, so the simulated car is as it left the factory.
+    let store = std::env::temp_dir().join("argamak-no-such-store");
     Command::new(env!("CARGO_BIN_EXE_argamak"))
         .env("ARGAMAK_ZONES_DIR", zones)
+        .env("ARGAMAK_STORE", store)
         .args(args)
         .output()
         .unwrap()

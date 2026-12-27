@@ -2,6 +2,20 @@
 //! operations and give the same results.
 
 mod args;
+mod change_text;
+mod changing;
 pub mod cli;
 mod mcp;
+mod terminal;
 mod text;
+
+use crate::car::Config;
+use std::path::PathBuf;
+
+/// What the program was started with. Nobody can change it later, least of all an MCP client.
+#[derive(Clone)]
+struct Start {
+    config: Config,
+    /// Where snapshots, the journal and plans are kept; `None` when no place is known.
+    store: Option<PathBuf>,
+}

@@ -400,7 +400,7 @@ fn what_is_not_on_the_list_cannot_be_planned() {
         "nothing was even kept"
     );
     let error = shop.plan("bsi", &light("dimmed")).unwrap_err();
-    assert!(error.contains("no choice named"), "{error}");
+    assert!(error.contains("choose from: off, on"), "{error}");
 }
 
 #[test]

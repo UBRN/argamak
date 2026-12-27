@@ -18,7 +18,9 @@ impl Session {
     }
 
     fn start_with(zones: &str, extra: &[&str]) -> Session {
+        let store = std::env::temp_dir().join("argamak-no-such-store");
         let mut server = Command::new(env!("CARGO_BIN_EXE_argamak"))
+            .env("ARGAMAK_STORE", store)
             .args(["mcp", "--profile", "psa-aee2010", "--zones-dir", zones])
             .args(extra)
             .stdin(Stdio::piped())
@@ -87,16 +89,19 @@ fn a_whole_session() {
             "read_faults",
             "read_live",
             "read_zones",
-            "identify"
+            "identify",
+            "create_plan",
+            "show_plan"
         ]
     );
     for tool in tools {
         let text = tool["description"].as_str().unwrap();
-        assert!(
-            text.contains("Read only") && text.contains("simulator"),
-            "{text}"
-        );
-        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert!(text.contains("simulator"), "{text}");
+        // Only planning keeps something, and that on this computer.
+        let reads = tool["name"] != "create_plan";
+        assert_eq!(text.contains("Read only"), reads, "{text}");
+        assert_eq!(tool["annotations"]["readOnlyHint"], reads);
+        assert_ne!(tool["annotations"]["destructiveHint"], true);
     }
 
     let calls = [
@@ -128,6 +133,11 @@ fn a_whole_session() {
             json!({"module": "bsi", "show_identity": true}),
         ),
         ("clear_faults", json!({})),
+        ("apply", json!({"plan": "x"})),
+        ("apply_plan", json!({"plan": "x"})),
+        ("undo", json!({})),
+        ("restore", json!({"snapshot": "x"})),
+        ("recover", json!({})),
     ] {
         let arguments = json!({"name": name, "arguments": arguments});
         let response = mcp.ask("tools/call", arguments);
@@ -313,4 +323,90 @@ fn a_signal_ends_the_server_in_good_order() {
         };
         assert!(ended.success(), "{signal}: {ended}");
     }
+}
+
+fn plan_arguments(changed: Option<(&str, &str)>) -> Value {
+    let mut arguments =
+        json!({"module": "bsi", "zone": "2327", "setting": "welcome_light", "value": "on"});
+    if let Some((key, value)) = changed {
+        arguments[key] = json!(value);
+    }
+    arguments
+}
+
+#[test]
+fn a_client_can_plan_and_show_but_not_change() {
+    let store = scratch("mcp-plan");
+    let place = store.to_str().unwrap();
+    let mut mcp = Session::start(&["--store", place]);
+    mcp.hello();
+    let plan = mcp.call("create_plan", plan_arguments(None));
+    assert_eq!(plan["isError"], false, "{plan}");
+    let plan = &plan["structuredContent"];
+    assert_eq!(plan["source"], "simulator");
+    assert_eq!(
+        (&plan["old_choice"], &plan["new_choice"]),
+        (&json!("off"), &json!("on"))
+    );
+    let shown = mcp.call("show_plan", json!({"plan": plan["plan"]}));
+    assert_eq!(shown["structuredContent"]["new_bytes"], "01", "{shown}");
+    // Neither the unit's serial number nor the way to say yes is in the result.
+    for secret in ["SIMSN", "53 49 4D", "83,73,77", "change zone"] {
+        assert!(!plan.to_string().contains(secret), "{plan}");
+    }
+    let again = mcp.call("create_plan", plan_arguments(None));
+    assert_eq!(
+        again["structuredContent"]["old_choice"], "off",
+        "nothing was changed"
+    );
+
+    for (key, value, why) in [
+        ("zone", "2344", "deny list"),
+        ("zone", "23", "four hex digits"),
+        ("setting", "airbag", "it has: welcome_light"),
+        ("value", "maybe", "choose from: off, on"),
+        ("module", "abs", "may be changed"),
+    ] {
+        let refused = mcp.call("create_plan", plan_arguments(Some((key, value))));
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(refused.to_string().contains(why), "{refused}");
+    }
+    std::fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
+fn an_error_about_the_store_does_not_say_where_it_is() {
+    let store = scratch("mcp-private-place");
+    // A file where a directory has to be.
+    std::fs::write(store.join("first"), "").unwrap();
+    let mut mcp = Session::start(&["--store", store.to_str().unwrap()]);
+    mcp.hello();
+    let error = mcp.call("create_plan", plan_arguments(None));
+    assert_eq!(error["isError"], true, "{error}");
+    let text = error.to_string();
+    assert!(
+        !text.contains("mcp-private-place") && text.contains("the store"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
+fn a_change_of_a_real_car_cannot_even_be_planned() {
+    let store = scratch("mcp-vehicle");
+    let place = store.join("store");
+    let port = [
+        "--port",
+        "/dev/argamak-no-such-port",
+        "--store",
+        place.to_str().unwrap(),
+    ];
+    let mut mcp = Session::start(&port);
+    mcp.hello();
+    let error = mcp.call("create_plan", plan_arguments(None));
+    assert_eq!(error["isError"], true);
+    assert_eq!(error["structuredContent"]["source"], "vehicle");
+    assert!(error.to_string().contains("simulator only"), "{error}");
+    assert!(!place.exists());
+    std::fs::remove_dir_all(store).unwrap();
 }
