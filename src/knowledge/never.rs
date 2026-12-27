@@ -42,7 +42,9 @@ impl Never {
 }
 
 pub fn never_changed() -> Vec<Never> {
-    let list: List =
-        toml::from_str(FILE).expect("the built-in file knowledge/never-changed.toml is valid");
-    list.never
+    parse(FILE).expect("the built-in file knowledge/never-changed.toml is valid")
+}
+
+pub(super) fn parse(text: &str) -> Result<Vec<Never>, toml::de::Error> {
+    toml::from_str(text).map(|list: List| list.never)
 }

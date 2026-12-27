@@ -9,7 +9,8 @@ Each car family is one file, `knowledge/<brand>/<family>.toml`. Every file there
 adding a car needs no code.
 
 `knowledge/never-changed.toml` lists the zones that must stay as they are. It is a file of its own on purpose, so that
-a mistake in a car's file is caught by something that was written apart from it.
+a mistake in a car's file is caught by something that was written apart from it. A module with settings needs at least
+one line there; see [What is never changed](#what-is-never-changed).
 
 ## What every entry needs
 
@@ -69,24 +70,28 @@ One `[[modules]]` block for each control unit, with `sources`, `origin` and `evi
 | `identify` | no | identification identifiers to read, only from F080 to F1FF |
 | `identity` | no | zones whose content must stay hidden, such as F190 (the VIN) and F18C (the serial number). Both are needed when the settings of the module can be read |
 | `codes` | no | `true` if its fault codes may be read |
-| `safety` | no | `true` for brakes, stability, steering, airbag and driver assistance. Give such a module `codes = true` or nothing, and name two sources |
+| `safety` | for these | `true` for brakes, stability, steering, airbag and driver assistance; a test looks at the name and the label. Give such a module `codes = true` or nothing, and name two sources |
 | `live` | no | zones that change by themselves, such as a voltage or a counter |
 | `zone_file` | no | name of a definition file in a PyPSADiag copy, when the unit comes in one kind |
 
+Every module of a file has a name and addresses of its own.
+
 A module that comes in several kinds has `[[modules.variants]]` blocks instead of `zone_file`, each with `sources`,
-`origin` and `evidence`:
+`origin` and `evidence`. How a unit shows its kind and how it is unlocked is known to the program for **PSA units only**:
+the bytes of F080 below are where PSA puts them, and a `coding_key` is for the PSA answer to a seed. Units of another
+brand need a change in the program first; open an issue. No two kinds of a module may fit the same unit.
 
 | Field | Needed | Meaning |
 |---|---|---|
 | `name`, `zone_file` | yes | the kind, and its definition file |
 | `parts` | one of the two ways | part numbers: bytes 1 to 5 of identifier F080 |
 | `supplier` and `software` | one of the two ways | bytes 6 and 7, and bytes 19 to 22 of F080; both must match |
-| `coding_key` | with settings | the published number from which the unit's unlock answer follows. There is one attempt, so leave it out when the sources name several |
+| `coding_key` | with settings | PSA only: the published number from which the unit's unlock answer follows. There is one attempt, so leave it out when the sources name several |
 
 ## Settings that can be changed
 
 They belong to one kind of unit, as `[[modules.variants.settings]]` with `sources`, `origin` and `evidence`, and can
-be changed in the simulator only.
+be changed in the simulator only. A module with a 29-bit address cannot have any yet.
 
 | Field | Needed | Meaning |
 |---|---|---|
@@ -101,13 +106,29 @@ Comfort, display, sound, lighting mood, locking, windows, mirrors, menus and pho
 belts, brakes, stability, steering, driver assistance, immobiliser, keys, mileage, emissions, vehicle identity,
 equipment and firmware are not: a test looks for their zones and for their words.
 
+## What is never changed
+
+The test can only find a zone that somebody wrote down. So before you add a setting, add the zones of that module that
+your source names for the things above, as `[[never]]` blocks in `knowledge/never-changed.toml`, with `sources`,
+`origin` and `evidence`:
+
+| Field | Needed | Meaning |
+|---|---|---|
+| `profile`, `module` | yes | the `id` of the car's file, and the `name` of the module |
+| `zone` | yes | the zone, four hex digits |
+| `to` | no | the last zone, when the line is about a range |
+| `why` | yes | what the zone is for, in a few words |
+
+A line also counts for every other module that is read with the same definition file.
+
 ## A complete example
 
-The car, addresses and links below are **invented**. Do not send these requests to a real car.
+The car, addresses and links below are **invented**. Do not send these requests to a real car. The file would be
+`knowledge/psa/pebble.toml`:
 
 ```toml
-id = "example-pebble"
-name = "Example Motors Pebble, 2019 to 2021 (invented)"
+id = "psa-pebble"
+name = "Pebble, 2019 to 2021 (invented)"
 status = "unverified"
 notes = "An invented car that shows how a file is written."
 serial_note = "The body computer answers on OBD pins 6/14."
@@ -172,12 +193,26 @@ date = "2026-12-01"
 report = "https://example.com/test-reports/12"
 ```
 
+Its body computer has a setting, so `knowledge/never-changed.toml` gets a line:
+
+```toml
+[[never]]
+profile = "psa-pebble"
+module = "body"
+zone = "2200"
+to = "220F"
+why = "seat belts"
+evidence = "documented"
+origin = "MIT"
+sources = ["https://example.com/pebble-notes/body.md"]
+```
+
 ## Try your file
 
-1. Save it as `knowledge/<brand>/<family>.toml`.
+1. Save it as `knowledge/<brand>/<family>.toml`, and add the lines for `knowledge/never-changed.toml`.
 2. Run `cargo test knowledge`. It checks that the file loads, that every entry has a source, an origin and an evidence
-   level, that identity zones are marked, and that no setting is on the never-changed list. It cannot check that the
-   entries are true.
+   level, that identity zones are marked, that safety modules are, that no two entries can be mixed up, and that no
+   setting is on the never-changed list. It cannot check that the entries are true.
 3. Run `cargo run -- profiles` and look for your car.
 
 The simulator does not know your car, so reading its modules there ends with `NO DATA`. Only a real car can confirm

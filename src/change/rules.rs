@@ -105,9 +105,29 @@ impl Rules {
 mod tests {
     use super::*;
     use crate::car::LONGEST_ZONE;
-    use crate::knowledge;
+    use crate::knowledge::{self, Choice};
 
-    /// Every setting that is offered can be set to each of its choices and back.
+    /// A zone that holds these bits of `field`, with every other bit set.
+    fn zone_with(field: &Field, bits: u64) -> Vec<u8> {
+        let value = (bits | !field.mask).to_be_bytes();
+        let mut zone = vec![0xFF; field.zone_length];
+        zone[field.first..field.first + field.width].copy_from_slice(&value[8 - field.width..]);
+        zone
+    }
+
+    /// Sets a zone to each choice and back.
+    fn try_every_choice(field: &Field) {
+        assert!(field.zone_length <= LONGEST_ZONE);
+        for from in &field.choices {
+            let old = zone_with(field, from.bits);
+            for to in field.choices.iter().filter(|to| *to != from) {
+                let new = encode(field, &old, &to.name).unwrap();
+                assert_eq!(decode(field, &new).as_ref(), Ok(&to.name));
+                assert_eq!(encode(field, &new, &from.name), Ok(old.clone()));
+            }
+        }
+    }
+
     #[test]
     fn every_known_setting_can_be_changed_and_changed_back() {
         let mut settings = 0;
@@ -120,21 +140,29 @@ mod tests {
                         "{}",
                         variant.name
                     );
-                    for field in &rules.fields {
-                        assert!(field.zone_length <= LONGEST_ZONE);
-                        settings += 1;
-                        for from in &field.choices {
-                            let old = vec![from.bits as u8 | !field.mask as u8];
-                            for to in field.choices.iter().filter(|to| *to != from) {
-                                let new = encode(field, &old, &to.name).unwrap();
-                                assert_eq!(decode(field, &new).as_ref(), Ok(&to.name));
-                                assert_eq!(encode(field, &new, &from.name), Ok(old.clone()));
-                            }
-                        }
-                    }
+                    settings += rules.fields.len();
+                    rules.fields.iter().for_each(try_every_choice);
                 }
             }
         }
         assert!(settings >= 11, "{settings}");
+    }
+
+    /// No known setting is like this yet, but a file may describe one.
+    #[test]
+    fn a_setting_across_two_bytes_of_a_longer_zone_is_no_different() {
+        let choice = |name: &str, bits| Choice {
+            name: name.into(),
+            bits,
+        };
+        try_every_choice(&Field {
+            zone: 0x2100,
+            name: "invented".into(),
+            zone_length: 4,
+            first: 1,
+            width: 2,
+            mask: 0x0180,
+            choices: vec![choice("off", 0), choice("low", 0x80), choice("high", 0x100)],
+        });
     }
 }

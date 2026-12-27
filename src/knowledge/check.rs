@@ -39,6 +39,34 @@ const NEVER_WORDS: [&str; 30] = [
     "presence",
 ];
 
+/// Words of modules that only give their fault codes: airbags, brakes, stability, steering and driver
+/// assistance. A short one has to be the whole word.
+const SAFETY_WORDS: [&str; 17] = [
+    "airbag",
+    "restraint",
+    "srs",
+    "belt",
+    "brake",
+    "braking",
+    "abs",
+    "esp",
+    "esc",
+    "stability",
+    "steer",
+    "eps",
+    "assist",
+    "cruise",
+    "collision",
+    "radar",
+    "camera",
+];
+
+fn words(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    words.map(str::to_owned).collect()
+}
+
 /// The longest zone that fits into one frame together with the request to write it.
 const LONGEST: usize = 4;
 
@@ -139,11 +167,74 @@ fn setting_problems(setting: &Setting) -> Vec<String> {
         values.iter().all(|v| v & !setting.mask == 0),
         "a choice is outside the mask",
     );
-    let text = format!("{} {}", setting.name, setting.label).to_lowercase();
-    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    let words = words(&format!("{} {}", setting.name, setting.label));
     for never in NEVER_WORDS {
         let hit = words.iter().any(|word| word.starts_with(never));
         need(!hit, &format!("\"{never}\" is never changed"));
+    }
+    found
+}
+
+fn is_for_safety(module: &Module) -> bool {
+    let words = words(&format!("{} {}", module.name, module.label));
+    let named = |known: &str| {
+        let mut words = words.iter();
+        words.any(|word| word == known || (known.len() > 3 && word.starts_with(known)))
+    };
+    SAFETY_WORDS.into_iter().any(named)
+}
+
+fn definition_files(module: &Module) -> BTreeSet<&str> {
+    let kinds = module.variants.iter().map(|kind| &kind.zone_file);
+    let files = module.zone_file.iter().chain(kinds);
+    files.map(String::as_str).collect()
+}
+
+/// The lines of the never-changed list that count for a module: its own, and those of every module
+/// that is read with the same definitions, because a zone is the same thing there.
+fn never_for<'a>(profile: &Profile, module: &Module, never: &'a [Never]) -> Vec<&'a Never> {
+    let known = all();
+    let same_definitions = |line: &Never| {
+        let named = known.iter().find(|p| p.id == line.profile);
+        let named = named.and_then(|p| p.module(&line.module).ok());
+        named.is_some_and(|m| !definition_files(m).is_disjoint(&definition_files(module)))
+    };
+    let mut lines: Vec<&Never> = never.iter().collect();
+    lines.retain(|line| line.is_for(&profile.id, &module.name) || same_definitions(line));
+    lines
+}
+
+/// Whether no unit can show both kinds: at some place they need different bytes.
+fn told_apart(one: &Variant, other: &Variant) -> bool {
+    one.marks().iter().any(|a| {
+        let mut others = other.marks().into_iter();
+        others.any(|b| b.first == a.first && !a.any_of.iter().any(|bytes| b.any_of.contains(bytes)))
+    })
+}
+
+/// Pairs that a program could not tell apart: it would take the first one without a word.
+fn doubles(profile: &Profile) -> Vec<String> {
+    let mut found = Vec::new();
+    let modules = &profile.modules;
+    for (at, one) in modules.iter().enumerate() {
+        for other in &modules[at + 1..] {
+            if one.name.eq_ignore_ascii_case(&other.name) {
+                found.push(format!("two modules are named {}", one.name));
+            }
+            if one.tx == other.tx || one.rx == other.rx {
+                found.push(format!("{} and {} have one address", one.name, other.name));
+            }
+        }
+        for (at, kind) in one.variants.iter().enumerate() {
+            for other in &one.variants[at + 1..] {
+                if kind.name.eq_ignore_ascii_case(&other.name) {
+                    found.push(format!("two kinds are named {}", kind.name));
+                } else if !told_apart(kind, other) {
+                    let names = format!("{} and {}", kind.name, other.name);
+                    found.push(format!("one unit can be both {names}"));
+                }
+            }
+        }
     }
     found
 }
@@ -180,6 +271,20 @@ fn module_problems(profile: &Profile, module: &Module, never: &[Never]) -> Vec<S
         !module.safety || (!decoded && module.identify.is_empty()),
         "a safety module gives fault codes only".into(),
     );
+    need(
+        module.safety || !is_for_safety(module),
+        "by its name it needs safety = true".into(),
+    );
+    let never = never_for(profile, module, never);
+    let changeable = module.variants.iter().any(|kind| !kind.settings.is_empty());
+    need(
+        !changeable || !never.is_empty(),
+        "has settings, so never-changed.toml needs a line for it".into(),
+    );
+    need(
+        !changeable || !module.tx.is_extended(),
+        "settings of a module with a 29-bit address cannot be changed yet".into(),
+    );
     for variant in &module.variants {
         let by_part = variant.parts.iter().all(|p| p.len() == 5) && !variant.parts.is_empty();
         let by_maker = !variant.supplier.is_empty()
@@ -194,6 +299,10 @@ fn module_problems(profile: &Profile, module: &Module, never: &[Never]) -> Vec<S
             variant.settings.is_empty() || variant.coding_key.is_some(),
             format!("{}: settings need a coding key", variant.name),
         );
+        need(
+            variant.coding_key.is_none() || profile.id.starts_with("psa-"),
+            format!("{}: only PSA units are unlocked this way", variant.name),
+        );
         let names: BTreeSet<_> = variant.settings.iter().map(|s| (s.zone, &s.name)).collect();
         need(
             names.len() == variant.settings.len(),
@@ -201,9 +310,7 @@ fn module_problems(profile: &Profile, module: &Module, never: &[Never]) -> Vec<S
         );
         for setting in &variant.settings {
             let zone = setting.zone;
-            let listed = never
-                .iter()
-                .any(|n| n.is_for(&profile.id, &module.name) && n.zones().contains(&zone));
+            let listed = never.iter().any(|line| line.zones().contains(&zone));
             need(
                 !listed,
                 format!("zone {zone:04X} is on the list of what is never changed"),
@@ -263,6 +370,7 @@ fn problems(path: &str, profile: &Profile, never: &[Never]) -> Vec<String> {
             }
         }
     }
+    found.extend(doubles(profile));
     for module in &profile.modules {
         found.extend(module_problems(profile, module, never));
         let settings = module.variants.iter().flat_map(|v| &v.settings);
@@ -316,7 +424,7 @@ fn what_the_profiles_offer() {
 
 /// A small file that keeps the rules, to be spoiled.
 const GOOD: &str = r#"
-id = "example-pebble"
+id = "psa-pebble"
 name = "Pebble"
 status = "unverified"
 notes = "Invented."
@@ -353,22 +461,37 @@ sources = ["https://example.com/setting"]
 "#;
 
 fn judged(text: &str) -> Vec<String> {
-    let never: Vec<Never> = vec![Never {
-        profile: "example-pebble".into(),
-        module: "body".into(),
-        zone: 0x2200,
-        to: Some(0x22FF),
-        why: "belts".into(),
-        evidence: Evidence::Documented,
-        origin: Origin::Mit,
-        sources: vec!["https://example.com/never".into()],
-        confirmed: None,
-    }];
+    judged_at("psa/pebble.toml", text)
+}
+
+fn judged_at(path: &str, text: &str) -> Vec<String> {
+    judged_with(path, text, NEVER)
+}
+
+fn judged_with(path: &str, text: &str, lines: &str) -> Vec<String> {
+    let mut never = never_changed();
+    match never::parse(lines) {
+        Ok(lines) => never.extend(lines),
+        Err(e) => return vec![e.message().to_owned()],
+    }
     match toml::from_str(text) {
-        Ok(profile) => problems("example/pebble.toml", &profile, &never),
+        Ok(profile) => problems(path, &profile, &never),
         Err(e) => vec![e.message().to_owned()],
     }
 }
+
+/// Its line in the never-changed list.
+const NEVER: &str = r#"
+[[never]]
+profile = "psa-pebble"
+module = "body"
+zone = "2200"
+to = "22FF"
+why = "belts"
+evidence = "documented"
+origin = "MIT"
+sources = ["https://example.com/never"]
+"#;
 
 #[test]
 fn an_entry_without_source_origin_or_evidence_is_rejected() {
@@ -430,7 +553,19 @@ fn a_bad_entry_is_rejected_for_what_is_wrong_with_it() {
             "safety",
         ),
         ("parts = [\"9999999980\"]\n", "", "recognised"),
-        ("id = \"example-pebble\"", "id = \"pebble\"", "brand"),
+        ("id = \"psa-pebble\"", "id = \"pebble\"", "brand"),
+        (
+            "label = \"Body computer\"",
+            "label = \"Airbag and belts\"",
+            "safety = true",
+        ),
+        ("name = \"body\"", "name = \"esp_unit\"", "safety = true"),
+        ("name = \"body\"", "name = \"door\"", "never-changed.toml"),
+        (
+            "tx = \"7A0\"\nrx = \"7A8\"",
+            "tx = \"1DD01A01\"\nrx = \"1F402E80\"",
+            "29-bit",
+        ),
     ];
     for (from, to, why) in cases {
         let text = GOOD.replacen(from, to, 1);
@@ -440,13 +575,57 @@ fn a_bad_entry_is_rejected_for_what_is_wrong_with_it() {
     }
 }
 
+/// A zone means the same in every car whose unit has the same definitions.
+#[test]
+fn the_never_changed_zones_of_a_unit_follow_its_definition_file() {
+    let text = GOOD.replace("One.json", "BSI2010.json");
+    assert_eq!(judged(&text), [""; 0]);
+    // the switch for the passenger airbag of the PSA body computer
+    let found = judged(&text.replace("\"2100\"", "\"2304\"")).join("; ");
+    assert!(found.contains("never changed"), "{found}");
+}
+
+/// How a unit is unlocked is known for PSA only, and a wrong answer counts against the unit.
+#[test]
+fn a_coding_key_is_for_a_psa_unit() {
+    let other = GOOD.replace("psa-pebble", "other-pebble");
+    let found = judged_at("other/pebble.toml", &other).join("; ");
+    assert!(found.contains("only PSA units"), "{found}");
+}
+
+/// Two entries that a program could not tell apart: the first one would silently win.
+#[test]
+fn entries_that_cannot_be_told_apart_are_rejected() {
+    let at = |wanted: &str| GOOD.find(wanted).unwrap();
+    let (module, variant) = (at("[[modules]]"), at("[[modules.variants]]"));
+    let module = &GOOD[module..variant];
+    let variant = &GOOD[variant..at("[[modules.variants.settings]]")];
+    let with = |extra: String| judged(&format!("{GOOD}\n{extra}")).join("; ");
+    let second = variant.replace("\"One\"", "\"Two\"");
+
+    let found = with(module.replace("7A0", "7B0").replace("7A8", "7B8"));
+    assert!(found.contains("two modules are named body"), "{found}");
+    let found = with(module.replace("\"body\"", "\"door\""));
+    assert!(found.contains("one address"), "{found}");
+
+    let found = with(variant.replace("9999999980", "8888888880"));
+    assert!(found.contains("two kinds are named One"), "{found}");
+    let found = with(second.replace("One.json", "Two.json"));
+    assert!(found.contains("One and Two"), "{found}");
+    // A part number and a supplier are at different places, so one unit can show both.
+    let by_maker = "supplier = [\"0003\"]\nsoftware = [\"00000434\"]";
+    let found = with(second.replace("parts = [\"9999999980\"]", by_maker));
+    assert!(found.contains("One and Two"), "{found}");
+    assert_eq!(with(second.replace("9999999980", "8888888880")), "");
+}
+
 /// The example that people copy has to be a good one.
 #[test]
 fn the_example_in_the_document_keeps_the_rules() {
     let page = include_str!("../../docs/KNOWLEDGE.md");
-    let example = page
-        .split("```toml")
-        .nth(1)
-        .and_then(|rest| rest.split("```").next());
-    assert_eq!(judged(example.unwrap()), [""; 0]);
+    let mut examples = page.split("```toml").skip(1);
+    let mut next = || examples.next().unwrap().split("```").next().unwrap();
+    let (family, never) = (next(), next());
+    let found = judged_with("psa/pebble.toml", family, never);
+    assert_eq!(found, [""; 0]);
 }
