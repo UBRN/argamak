@@ -38,7 +38,8 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Car profiles and their status
+    /// Car profiles and their status; the modules and settings of the one that
+    /// --profile names
     Profiles,
     /// Serial ports (list only)
     Ports {

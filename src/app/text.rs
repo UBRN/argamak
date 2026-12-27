@@ -2,6 +2,7 @@
 //! asked for was read.
 
 use crate::common::clean;
+use crate::knowledge::Module;
 use crate::knowledge::definitions::Decoded;
 use crate::read::{
     Check, Diff, Faults, Identified, Live, ModuleFaults, Ports, Profiles, Status, TestReport,
@@ -17,29 +18,31 @@ pub fn notes(out: &mut String, notes: &[String]) {
 
 pub fn profiles(p: &Profiles) -> (String, bool) {
     let mut out = format!("source: {}\n", p.source.word());
-    for profile in &p.profiles {
-        let _ = writeln!(out, "{} ({}): {}", profile.id, profile.status, profile.name);
-        let _ = writeln!(out, "  {}", profile.notes);
-        for m in &profile.modules {
-            let _ = writeln!(out, "  module {}: {}, {}/{}", m.name, m.label, m.tx, m.rx);
-            for kind in m.variants.iter().filter(|kind| !kind.settings.is_empty()) {
-                let _ = writeln!(
-                    out,
-                    "    settings of the kind {}, simulator only:",
-                    kind.name
-                );
-                for s in &kind.settings {
-                    let choices = s.choice_names();
-                    let _ = writeln!(
-                        out,
-                        "      {:04X} {}: {} ({choices})",
-                        s.zone, s.name, s.label
-                    );
-                }
+    for family in &p.profiles {
+        let _ = writeln!(out, "{} ({}): {}", family.id, family.status, family.name);
+        let _ = writeln!(out, "  {}", family.notes);
+        if family.id == p.chosen.id {
+            modules(&mut out, &p.chosen.modules);
+        } else if !family.modules.is_empty() {
+            let _ = writeln!(out, "  modules: {}", family.modules.join(", "));
+        }
+    }
+    out.push_str("to see the modules and settings of one: argamak --profile ID profiles\n");
+    (out, true)
+}
+
+fn modules(out: &mut String, modules: &[Module]) {
+    for m in modules {
+        let _ = writeln!(out, "  module {}: {}, {}/{}", m.name, m.label, m.tx, m.rx);
+        for kind in m.variants.iter().filter(|kind| !kind.settings.is_empty()) {
+            let name = &kind.name;
+            let _ = writeln!(out, "    settings of the kind {name}, simulator only:");
+            for s in &kind.settings {
+                let (zone, choices) = (s.zone, s.choice_names());
+                let _ = writeln!(out, "      {zone:04X} {}: {} ({choices})", s.name, s.label);
             }
         }
     }
-    (out, true)
 }
 
 pub fn ports(p: &Ports) -> (String, bool) {

@@ -20,7 +20,7 @@ pub fn tools(config: &Config) -> Vec<Tool> {
     }});
     let zones = json!({"type": "object", "additionalProperties": false, "required": ["module"],
     "properties": {
-        "module": {"type": "string", "description": "Module name from list_profiles, such as bsi."},
+        "module": {"type": "string", "description": "Module name from `chosen` in list_profiles, such as bsi."},
         "zone": {"type": "string", "pattern": "^[0-9A-Fa-f]{4}$",
             "description": "One zone id. Without it every zone is read, which is slow and long."},
         "from": {"type": "string", "pattern": "^[0-9A-Fa-f]{4}$",
@@ -33,7 +33,7 @@ pub fn tools(config: &Config) -> Vec<Tool> {
     }});
     let identify = json!({"type": "object", "additionalProperties": false, "required": ["module"],
     "properties": {
-        "module": {"type": "string", "description": "Module name from list_profiles, such as ivi."}
+        "module": {"type": "string", "description": "Module name from `chosen` in list_profiles, such as ivi."}
     }});
     let tool = |name: &'static str, what: &str, schema: &Value| {
         let text = format!("{what} Read only. Target: {target}.");
@@ -42,7 +42,7 @@ pub fn tools(config: &Config) -> Vec<Tool> {
     };
     let plan = json!({"type": "object", "additionalProperties": false,
     "required": ["module", "zone", "setting", "value"], "properties": {
-        "module": {"type": "string", "description": "Module name from list_profiles, such as bsi."},
+        "module": {"type": "string", "description": "Module name from `chosen` in list_profiles, such as bsi."},
         "zone": {"type": "string", "pattern": "^[0-9A-Fa-f]{4}$",
             "description": "Zone id of the setting, from the settings in list_profiles."},
         "setting": {"type": "string", "description": "Name of the setting, such as welcome_light."},
@@ -66,7 +66,8 @@ pub fn tools(config: &Config) -> Vec<Tool> {
     vec![
         tool(
             "list_profiles",
-            "Car profiles, their modules and status.",
+            "Car profiles and their status. `chosen` is the one this server was started with, with its \
+             modules and settings.",
             &none,
         ),
         tool(

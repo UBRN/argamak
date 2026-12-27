@@ -51,7 +51,7 @@ profile lists. Any other car gets an error that says so.
 
 | Command | What it does |
 |---|---|
-| `profiles` | car families, their modules, and the settings that can be changed in the simulator |
+| `profiles` | the car families; with `--profile ID` the modules of one, and the settings that can be changed in the simulator |
 | `ports [--scan]` | serial ports, and with `--scan` Bluetooth LE adapters in range; connects to none |
 | `status` | adapter, voltage, and whether the car answers |
 | `dtc [--module NAME]` | stored, pending and permanent fault codes, or the codes of one module |

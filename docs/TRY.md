@@ -96,7 +96,8 @@ Run the `apply` line it printed, with `./target/release/` in front. It shows the
 promised, and asks you to type `change zone 2327 welcome_light to on`. Afterwards it says what the unit holds.
 
 Take it back with `./target/release/argamak undo`. Look at the snapshots that were kept with
-`./target/release/argamak restore`. `./target/release/argamak profiles` lists the other settings.
+`./target/release/argamak restore`. `./target/release/argamak --profile psa-aee2010 profiles` lists
+the other settings.
 
 ## 6. Let an assistant read it
 

@@ -163,3 +163,25 @@ fn a_failed_mcp_start_leaves_stdout_to_the_protocol() {
         assert!(String::from_utf8_lossy(&output.stderr).starts_with("error: "));
     }
 }
+
+/// The list grows with every car family, and clients cut a long result.
+#[test]
+fn profiles_are_listed_in_short_and_only_the_chosen_one_in_full() {
+    let list = json(&["--json", "--profile", "psa-aee2010", "profiles"], 0);
+    let families = list["profiles"].as_array().unwrap();
+    let volvo = families.iter().find(|f| f["id"] == "volvo-spa").unwrap();
+    assert_eq!(volvo["modules"], serde_json::json!(["cem", "ecm", "tcm"]));
+    for family in families {
+        assert!(family.to_string().len() < 1000, "{family}");
+    }
+    assert_eq!(list["chosen"]["id"], "psa-aee2010");
+    let kinds = &list["chosen"]["modules"][0]["variants"];
+    assert!(kinds.to_string().contains("welcome_light"));
+
+    let text = |args: &[&str]| String::from_utf8(run(args).stdout).unwrap();
+    let psa = text(&["--profile", "psa-aee2010", "profiles"]);
+    assert!(psa.contains("welcome_light") && psa.contains("modules: cem, ecm, tcm"));
+    let any = text(&["profiles"]);
+    assert!(!any.contains("welcome_light"));
+    assert!(any.contains("argamak --profile ID profiles"), "{any}");
+}

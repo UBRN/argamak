@@ -213,7 +213,7 @@ sources = ["https://example.com/pebble-notes/body.md"]
 2. Run `cargo test knowledge`. It checks that the file loads, that every entry has a source, an origin and an evidence
    level, that identity zones are marked, that safety modules are, that no two entries can be mixed up, and that no
    setting is on the never-changed list. It cannot check that the entries are true.
-3. Run `cargo run -- profiles` and look for your car.
+3. Run `cargo run -- --profile <brand>-<family> profiles` and look for your car.
 
 The simulator does not know your car, so reading its modules there ends with `NO DATA`. Only a real car can confirm
 an address; read [SAFETY.md](SAFETY.md) first.

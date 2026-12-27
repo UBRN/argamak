@@ -7,16 +7,38 @@ use crate::knowledge::{self, Profile};
 use crate::link::{ble, serial};
 use serde::Serialize;
 
+/// One car family in short.
+#[derive(Serialize)]
+pub struct Family {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub notes: String,
+    /// The names of its modules.
+    pub modules: Vec<String>,
+}
+
+/// Every family in short, and in full only the one the program was started with: nothing can be
+/// asked of the others, and clients cut a long result.
 #[derive(Serialize)]
 pub struct Profiles {
     pub source: Source,
-    pub profiles: Vec<Profile>,
+    pub profiles: Vec<Family>,
+    pub chosen: Profile,
 }
 
 pub fn profiles(config: &Config) -> Profiles {
+    let short = |family: Profile| Family {
+        id: family.id,
+        name: family.name,
+        status: family.status,
+        notes: family.notes,
+        modules: family.modules.into_iter().map(|m| m.name).collect(),
+    };
     Profiles {
         source: config.target.source(),
-        profiles: knowledge::all(),
+        profiles: knowledge::all().into_iter().map(short).collect(),
+        chosen: config.profile.clone(),
     }
 }
 
