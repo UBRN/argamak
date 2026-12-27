@@ -221,7 +221,7 @@ fn the_source_and_the_cable_note_follow_the_transport() {
 
 #[test]
 fn a_silent_module_is_an_error_and_suggests_the_cable_on_a_real_car() {
-    let silent = [("22A001", "NO DATA")];
+    let silent = [("22F080", "NO DATA"), ("22A001", "NO DATA")];
     let simulated = one_zone(&silent, "A001").err().unwrap();
     assert!(simulated.contains("did not answer") && !simulated.contains("cable"));
     let real = Box::new(Vehicle(car(&silent)));
@@ -620,7 +620,7 @@ fn a_silent_module_leaves_no_backup() {
     let dir = scratch("silent");
     let mut car = Box::new(Simulator::new());
     for did in [
-        "A001", "A002", "A003", "A004", "A005", "B001", "B002", "B003", "B004",
+        "F080", "A001", "A002", "A003", "A004", "A005", "B001", "B002", "B003", "B004",
     ] {
         car.answer(&format!("22{did}"), "NO DATA");
     }
@@ -771,10 +771,15 @@ fn a_failed_return_to_the_default_session_makes_the_result_incomplete() {
     assert!(zones.zones[0].ok && !zones.complete);
 
     // The only zone falls silent on the retry: the warning stays in the error.
-    let car = SilentOn::new(car(&[("1001", "NO DATA")]), "22B001", 2);
-    let error = read_zones(&config(None), car, Some("B001"), false)
-        .err()
-        .unwrap();
+    // The unit does not identify itself either, so its kind is named; the first
+    // refusal after that silence is asked twice.
+    let unidentified = car(&[("1001", "NO DATA"), ("22F080", "NO DATA")]);
+    let car = SilentOn::new(unidentified, "22B001", 3);
+    let named = Config {
+        definitions: Some("BSI2010".into()),
+        ..config(None)
+    };
+    let error = read_zones(&named, car, Some("B001"), false).err().unwrap();
     assert!(error.contains("default session"), "{error}");
 
     // A backup with nothing in it keeps the warning too.

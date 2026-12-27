@@ -2,7 +2,12 @@ id = "volvo-spa"
 name = "Volvo SPA: XC60 2018 and relatives"
 status = "unverified"
 notes = "Standard OBD-II, and identification of three modules over 29-bit CAN on OBD pins 6/14. Public projects give the addresses; none of this was tried on a car by this project."
+obd_note = "A Volvo SPA from model year 2022 on answers standard OBD only on 29-bit identifiers, which argamak cannot read yet; identify still works. On an older car, check that the ignition is on and the adapter is seated."
 serial_note = "Volvo modules answer on OBD pins 6/14. Do not use a 3/8 bridge cable on this car: pins 3 and 8 belong to its Ethernet diagnostics."
+
+# From model year 2022 standard OBD-II is answered on 29-bit identifiers only:
+# https://github.com/OBDb/Volvo-XC60/pull/85
+# https://github.com/OBDb/Volvo-XC90/pull/98
 
 # A request identifier is 1DD00000 with the module number; the answer is
 # 1C000000 with the module number shifted by 13 bits and 0E80, the tester.

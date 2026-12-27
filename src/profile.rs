@@ -18,6 +18,9 @@ pub struct Profile {
     pub notes: String,
     /// Shown with every result from a serial port.
     pub serial_note: Option<String>,
+    /// Said instead of the usual reasons when a real car does not answer
+    /// standard OBD.
+    pub obd_note: Option<String>,
     #[serde(default)]
     pub modules: Vec<Module>,
 }
@@ -38,6 +41,10 @@ pub struct Module {
     /// Whether fault codes may be read from the module.
     #[serde(default)]
     pub codes: bool,
+    /// Brakes, airbag, steering: a refusal stands, and no extended session is
+    /// asked for.
+    #[serde(default)]
+    pub safety: bool,
     /// Where the address comes from.
     pub sources: Vec<String>,
     /// The kinds of a module that comes in several.
@@ -53,11 +60,30 @@ pub struct Module {
 pub struct Variant {
     pub name: String,
     pub zone_file: String,
-    /// Bytes 6 and 7 of identifier F080, four hex digits.
-    pub supplier: String,
-    /// Bytes 19 to 22 of identifier F080, eight hex digits each.
+    /// Part numbers: bytes 1 to 5 of identifier F080, ten digits each.
+    #[serde(default)]
+    pub parts: Vec<String>,
+    /// For kinds told apart by maker and software instead: bytes 6 and 7 of
+    /// F080, four hex digits.
+    pub supplier: Option<String>,
+    /// Bytes 19 to 22 of F080, eight hex digits each.
+    #[serde(default)]
     pub software: Vec<String>,
     pub source: String,
+}
+
+impl Variant {
+    fn shown_by(&self, data: &[u8]) -> bool {
+        let hex = |from: usize, to: usize| -> Option<String> {
+            let bytes = data.get(from..to)?;
+            Some(bytes.iter().map(|b| format!("{b:02X}")).collect())
+        };
+        let by_part = hex(0, 5).is_some_and(|part| self.parts.contains(&part));
+        let by_maker = self.supplier.is_some()
+            && hex(5, 7) == self.supplier
+            && hex(18, 22).is_some_and(|software| self.software.contains(&software));
+        by_part || by_maker
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -80,14 +106,13 @@ impl Module {
 
     /// The variant that the data of identifier F080 shows, if it shows one.
     pub fn variant_of(&self, data: &[u8]) -> Option<&Variant> {
-        let hex = |from: usize, to: usize| -> Option<String> {
-            let bytes = data.get(from..to)?;
-            Some(bytes.iter().map(|b| format!("{b:02X}")).collect())
-        };
-        let (supplier, software) = (hex(5, 7)?, hex(18, 22)?);
+        self.variants.iter().find(|v| v.shown_by(data))
+    }
+
+    pub fn has_variant(&self, name: &str) -> bool {
         self.variants
             .iter()
-            .find(|v| v.supplier == supplier && v.software.contains(&software))
+            .any(|v| v.name.eq_ignore_ascii_case(name))
     }
 
     pub fn variant_names(&self) -> String {
@@ -97,6 +122,17 @@ impl Module {
 }
 
 impl Profile {
+    /// What to say next to values decoded under a profile nobody has confirmed.
+    pub fn unverified_note(&self) -> Option<String> {
+        (self.status != "verified").then(|| {
+            format!(
+                "profile {} is {}: its decoded values have not been confirmed on a car by \
+                 this project; check them against the car",
+                self.id, self.status
+            )
+        })
+    }
+
     pub fn module(&self, name: &str) -> Result<&Module, String> {
         let found = self
             .modules
@@ -156,6 +192,14 @@ mod tests {
                     assert!(module.marks_identity(0xF190) && module.marks_identity(0xF18C));
                 }
                 assert!(module.zone_file.is_none() || module.variants.is_empty());
+                for variant in &module.variants {
+                    let by_maker = variant.supplier.is_some() && !variant.software.is_empty();
+                    assert!(by_maker != !variant.parts.is_empty(), "{}", variant.name);
+                    assert!(variant.parts.iter().all(|p| p.len() == 10));
+                    assert!(variant.source.starts_with("https://"));
+                }
+                let safety = ["abs", "airbag", "steering"].contains(&module.name.as_str());
+                assert_eq!(module.safety, safety, "{}", module.name);
             }
         }
         // Where two sources were required, two are named.

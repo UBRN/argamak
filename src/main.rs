@@ -23,7 +23,7 @@ struct Cli {
     /// Name of a Bluetooth LE adapter, such as IOS-Vlink
     #[arg(long, global = true, conflicts_with = "port")]
     ble: Option<String>,
-    /// Name the kind of a module that comes in several (RCC, NAC or IVI)
+    /// Name the kind of a module that comes in several (BSI2010, RCC, NAC, ...)
     #[arg(long, global = true)]
     definitions: Option<String>,
     /// Car profile
@@ -451,7 +451,8 @@ struct Failure<'a> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let json = cli.json;
+    // Under `mcp`, stdout carries the protocol and nothing else.
+    let json = cli.json && !matches!(cli.command, Command::Mcp);
     let source = match cli.port.as_ref().or(cli.ble.as_ref()) {
         Some(_) => Source::Vehicle,
         None => Source::Simulator,

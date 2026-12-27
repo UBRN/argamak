@@ -151,9 +151,18 @@ fn definitions_named_by_the_person_are_used_and_said_to_be_so() {
 
     let wrong = config("psa-aee2010", Some("SMEG"));
     assert!(ops::plan_zones(&wrong, "ivi", None).is_err_and(|e| e.contains("RCC, NAC, IVI")));
-    // A module with one definition file is not affected.
+    // Another module still identifies itself.
     let plan = ops::plan_zones(&named, "bsi", Some("A001")).unwrap();
     let read = ops::read_zones(&named, car(&[]), plan, false).unwrap();
+    assert_eq!(read.definitions.chosen_by, "identification");
+
+    // A module with one definition file is not affected.
+    let mut single = named;
+    let bsi = &mut single.profile.modules[0];
+    bsi.zone_file = Some("BSI2010.json".into());
+    bsi.variants.clear();
+    let plan = ops::plan_zones(&single, "bsi", Some("A001")).unwrap();
+    let read = ops::read_zones(&single, car(&[]), plan, false).unwrap();
     assert_eq!(read.definitions.chosen_by, "profile");
 }
 
@@ -287,9 +296,9 @@ fn an_empty_list_needs_a_complete_answer() {
 #[test]
 fn a_module_that_wants_the_extended_session_gets_it_and_leaves_it() {
     let mut car = Box::new(Simulator::new());
-    car.answer_first("190209", "68D 03 7F 19 7F");
+    car.answer_first("190209", "652 03 7F 19 7F");
     let log = car.log();
-    let faults = ops::module_faults(&psa(), car, "abs").unwrap();
+    let faults = ops::module_faults(&psa(), car, "bsi").unwrap();
     assert!(faults.ok);
     let log = log.lock().unwrap();
     let tail: Vec<&str> = log
@@ -378,10 +387,11 @@ fn identity_identifiers_named_by_the_reports_are_masked() {
 #[test]
 fn a_backup_records_version_identification_and_what_was_not_read() {
     let dir = scratch("snapshot");
+    let named = config("psa-aee2010", Some("BSI2010"));
     let read = |misbehave: &[(&str, &str)], module: &str, name: &str| -> serde_json::Value {
         let dir = dir.join(name);
         std::fs::create_dir(&dir).unwrap();
-        let file = backup::save(&psa(), car(misbehave), module, &dir)
+        let file = backup::save(&named, car(misbehave), module, &dir)
             .unwrap()
             .file;
         serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
@@ -393,7 +403,7 @@ fn a_backup_records_version_identification_and_what_was_not_read() {
         body["identification"][0]["raw"]
             .as_str()
             .unwrap()
-            .starts_with("98 98")
+            .starts_with("98 09 15 48 80")
     );
     let zones = body["zones"].as_array().unwrap();
     let locked = zones.iter().find(|z| z["zone"] == "B003").unwrap();

@@ -3,6 +3,7 @@
 use crate::ble;
 use crate::elm::{Answers, Elm, ElmError};
 use crate::guard::Request;
+use crate::module::GIVE_UP_AFTER;
 use crate::obd::{self, SENSORS, Sensor};
 use crate::profile::{self, Profile};
 use crate::sim::Simulator;
@@ -13,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub use crate::module::{
-    Definitions, Identified, Identifier, ModuleFaults, ZonePlan, ZoneReading, Zones, identify,
-    is_identity, load_definitions, module_faults, plan_faults, plan_identify, plan_zones,
+    Definitions, Identified, Identifier, Limit, ModuleFaults, Stop, ZonePlan, ZoneReading, Zones,
+    identify, is_identity, load_definitions, module_faults, plan_faults, plan_identify, plan_zones,
     read_zones, zone_file,
 };
 pub use crate::transport::Source;
@@ -70,11 +71,7 @@ impl Config {
 
     /// An error with the likely reasons, when a real car stayed silent.
     pub(crate) fn explain(&self, source: Source, error: &ElmError) -> String {
-        let silent = matches!(
-            error,
-            ElmError::NoData | ElmError::UnableToConnect | ElmError::CanError | ElmError::Timeout
-        );
-        if !silent || source == Source::Simulator {
+        if !silent_car(source, error) {
             return error.to_string();
         }
         let mut text = format!("{error}. Possible causes: ignition off, adapter not seated");
@@ -84,6 +81,15 @@ impl Config {
         }
         text
     }
+}
+
+/// Whether a real car gave nothing at all to work with.
+fn silent_car(source: Source, error: &ElmError) -> bool {
+    let silent = matches!(
+        error,
+        ElmError::NoData | ElmError::UnableToConnect | ElmError::CanError | ElmError::Timeout
+    );
+    silent && source == Source::Vehicle
 }
 
 pub(crate) fn start(transport: Box<dyn Transport>) -> Result<(Elm, String), String> {
@@ -164,6 +170,11 @@ pub fn ports(config: &Config, scan: bool) -> Result<Ports, String> {
 
 // ---- standard OBD --------------------------------------------------------------
 
+/// The engine control unit's identifier.
+const ENGINE: CanId = CanId::standard(0x7E8);
+
+const ENGINE_SILENT: &str = "the engine unit 7E8 did not answer, so this is not the whole car";
+
 /// Support bitmaps of one range, by control unit.
 type Bitmaps = BTreeMap<CanId, [u8; 4]>;
 
@@ -187,11 +198,14 @@ impl Obd {
     fn connect(config: &Config, mut elm: Elm) -> Result<Obd, String> {
         let source = elm.source();
         let answers = elm.request(&Request::current_data(0x00)).map_err(|e| {
-            format!(
-                "the car did not answer on CAN 11-bit 500 kbit/s: {}. This protocol is not \
-                 supported or the ignition is off",
-                config.explain(source, &e)
-            )
+            let why = match &config.profile.obd_note {
+                Some(note) if silent_car(source, &e) => format!("{e}. {note}"),
+                _ => format!(
+                    "{}. This protocol is not supported or the ignition is off",
+                    config.explain(source, &e)
+                ),
+            };
+            format!("the car did not answer on CAN 11-bit 500 kbit/s: {why}")
         })?;
         let mut units = BTreeMap::new();
         let mut first = Bitmaps::new();
@@ -233,6 +247,12 @@ impl Obd {
                     .collect())
             })
             .clone()
+    }
+
+    /// Whether the engine unit has said nothing on this connection. Whatever
+    /// others say then is not about the whole car.
+    fn engine_is_silent(&self) -> bool {
+        !self.elm.heard_from().contains(&ENGINE)
     }
 
     /// The units that offer a parameter.
@@ -294,7 +314,11 @@ pub fn status(config: &Config, transport: Box<dyn Transport>) -> Result<Status, 
     let (car_reason, control_units, protocol) = match Obd::connect(config, elm) {
         Ok(obd) => {
             let units = obd.units.keys().copied().map(unit).collect();
-            let problems: Vec<String> = obd.units.into_values().flatten().collect();
+            let silent_engine = obd.engine_is_silent().then(|| ENGINE_SILENT.to_owned());
+            let problems: Vec<String> = silent_engine
+                .into_iter()
+                .chain(obd.units.into_values().flatten())
+                .collect();
             let reason = (!problems.is_empty()).then(|| problems.join("; "));
             let protocol = "ISO 15765-4 CAN, 11-bit, 500 kbit/s".to_owned();
             (reason, units, Some(protocol))
@@ -395,6 +419,12 @@ pub fn faults(config: &Config, transport: Box<dyn Transport>) -> Result<Faults, 
     .map(|request| obd.elm.request(&request));
     let mut units = obd.elm.heard_from().clone();
     units.extend(obd.units.keys());
+    // No list is complete without the engine unit.
+    units.insert(ENGINE);
+    let mut notes = config.notes(source);
+    if obd.engine_is_silent() {
+        notes.push(ENGINE_SILENT.into());
+    }
     let list = |reply| code_list(config, source, &units, reply);
     Ok(Faults {
         source,
@@ -402,16 +432,13 @@ pub fn faults(config: &Config, transport: Box<dyn Transport>) -> Result<Faults, 
         stored: list(stored),
         pending: list(pending),
         permanent: list(permanent),
-        notes: config.notes(source),
+        notes,
     })
 }
 
 // ---- live values -----------------------------------------------------------------
 
 pub const MAX_SAMPLES: u32 = 100;
-
-/// The engine control unit's identifier.
-const ENGINE: CanId = CanId::standard(0x7E8);
 
 #[derive(Serialize)]
 pub struct Reading {
@@ -475,6 +502,8 @@ struct Sampling {
     values: BTreeMap<CanId, Vec<f64>>,
     errors: BTreeMap<CanId, String>,
     reason: Option<String>,
+    /// Why sampling ended before the last reading.
+    ended: Option<String>,
 }
 
 impl Sampling {
@@ -488,6 +517,7 @@ impl Sampling {
             values: BTreeMap::new(),
             errors: BTreeMap::new(),
             reason: None,
+            ended: None,
         };
         match obd.supporting(sensor.pid) {
             Ok(units) if units.is_empty() => {
@@ -531,15 +561,17 @@ impl Sampling {
         }
     }
 
-    fn sample(&mut self, config: &Config, obd: &mut Obd) {
+    /// One reading. `None` when nothing was asked, otherwise whether the car
+    /// answered at all.
+    fn sample(&mut self, config: &Config, obd: &mut Obd) -> Option<bool> {
         if self.state != "ok" {
-            return;
+            return None;
         }
         let answers = match obd.elm.request(&Request::current_data(self.sensor.pid)) {
             Ok(answers) => answers,
             Err(e) => {
                 self.reason = Some(config.explain(obd.elm.source(), &e));
-                return;
+                return Some(e != ElmError::NoData);
             }
         };
         for (id, answer) in answers {
@@ -564,6 +596,7 @@ impl Sampling {
                 }
             }
         }
+        Some(true)
     }
 
     /// The numbers of one unit only: the engine unit's if it gave any.
@@ -589,11 +622,10 @@ impl Sampling {
                 unit(*id)
             ));
         }
-        if chosen != Some(ENGINE)
-            && let Some(error) = self.errors.get(&ENGINE)
-        {
+        if chosen != Some(ENGINE) && self.units.contains(&ENGINE) {
+            let why = self.errors.get(&ENGINE).map_or("no answer", String::as_str);
             notes.push(format!(
-                "{}: the engine unit 7E8 gave no value: {error}",
+                "{}: the engine unit 7E8 gave no value: {why}",
                 self.sensor.name
             ));
         }
@@ -611,7 +643,10 @@ impl Sampling {
         };
         if failed > 0 {
             let of_unit = self.errors.remove(&chosen.unwrap_or(ENGINE));
-            let reason = of_unit
+            let reason = self
+                .ended
+                .take()
+                .or(of_unit)
                 .or(self.reason)
                 .or_else(|| self.errors.pop_first().map(|(_, error)| error));
             self.reason = reason.or_else(|| Some("the control unit did not answer".into()));
@@ -631,11 +666,52 @@ impl Sampling {
     }
 }
 
+/// Reads until every sample is taken, the car stops answering, or `stop` gives
+/// a reason. Returns that reason, if it ended early.
+fn take_samples(
+    config: &Config,
+    obd: &mut Obd,
+    sampling: &mut [Sampling],
+    samples: u32,
+    stop: Option<&Stop>,
+) -> Option<String> {
+    let mut silent = 0;
+    for _ in 0..samples {
+        for one in sampling.iter_mut() {
+            if let Some(reason) = stop.and_then(|stop| stop()) {
+                return Some(reason.into());
+            }
+            match one.sample(config, obd) {
+                Some(true) => silent = 0,
+                Some(false) => silent += 1,
+                None => {}
+            }
+            if silent >= GIVE_UP_AFTER {
+                return Some(format!(
+                    "the car stopped answering: {GIVE_UP_AFTER} requests in a row got no answer"
+                ));
+            }
+        }
+    }
+    None
+}
+
 pub fn live(
     config: &Config,
     transport: Box<dyn Transport>,
     names: &[String],
     samples: u32,
+) -> Result<Live, String> {
+    live_until(config, transport, names, samples, None)
+}
+
+/// [`live`] that `stop` can end early.
+pub fn live_until(
+    config: &Config,
+    transport: Box<dyn Transport>,
+    names: &[String],
+    samples: u32,
+    stop: Option<Stop>,
 ) -> Result<Live, String> {
     let sensors = plan_live(names, samples)?;
     let (elm, _) = start(transport)?;
@@ -645,12 +721,17 @@ pub fn live(
         .into_iter()
         .map(|sensor| Sampling::prepare(&mut obd, sensor))
         .collect();
-    for _ in 0..samples {
+    let ended = take_samples(config, &mut obd, &mut sampling, samples, stop.as_ref());
+    let mut notes = config.notes(source);
+    if obd.engine_is_silent() {
+        notes.push(ENGINE_SILENT.into());
+    }
+    if let Some(reason) = ended {
+        notes.push(format!("sampling ended early: {reason}"));
         for one in &mut sampling {
-            one.sample(config, &mut obd);
+            one.ended = Some(reason.clone());
         }
     }
-    let mut notes = config.notes(source);
     let readings = sampling
         .into_iter()
         .map(|one| one.finish(samples, &mut notes))
