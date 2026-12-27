@@ -30,7 +30,8 @@ fn find_files(dir: &Path, name: &str, depth: u32, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// Reads a file from outside, but never more than the limit.
+/// Reads a file from outside, but never more than the limit. The error does not
+/// say where the file is: the caller knows what may be shown.
 pub(crate) fn read_bounded(path: &Path) -> Result<String, String> {
     let mut text = String::new();
     std::fs::File::open(path)
@@ -38,9 +39,9 @@ pub(crate) fn read_bounded(path: &Path) -> Result<String, String> {
             file.take(zones::MAX_FILE_BYTES + 1)
                 .read_to_string(&mut text)
         })
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        .map_err(|e| format!("cannot be read: {e}"))?;
     if text.len() as u64 > zones::MAX_FILE_BYTES {
-        return Err(format!("{} is too large", path.display()));
+        return Err("is too large".into());
     }
     Ok(text)
 }
@@ -50,16 +51,16 @@ pub fn zone_file(dir: Option<&Path>, module: &Module, name: &str) -> Result<Zone
     let dir = dir.ok_or(
         "no zone definitions: give --zones-dir or ARGAMAK_ZONES_DIR (a PyPSADiag checkout)",
     )?;
+    // Errors go to clients, so they never say where the checkout is.
     let mut found = Vec::new();
     // PyPSADiag keeps the files in json/<family>/.
     find_files(dir, name, 3, &mut found);
     let path = match &found[..] {
         [path] => path,
-        [] => return Err(format!("{name} not found under {}", dir.display())),
+        [] => return Err(format!("{name} not found in the zones directory")),
         _ => {
             return Err(format!(
-                "{name} exists more than once under {}",
-                dir.display()
+                "{name} exists more than once in the zones directory"
             ));
         }
     };
@@ -75,8 +76,16 @@ pub fn zone_file(dir: Option<&Path>, module: &Module, name: &str) -> Result<Zone
 
 /// Parses a definition file and what it includes from the checkout at `root`.
 pub fn load_definitions(root: &Path, path: &Path) -> Result<ZoneFile, String> {
-    let text = read_bounded(path)?;
-    let at = |e: String| format!("{}: {e}", path.display());
+    let name = path.file_name().map(Path::new).unwrap_or(path);
+    let shown_path = clean(
+        &path
+            .strip_prefix(root)
+            .unwrap_or(name)
+            .display()
+            .to_string(),
+    );
+    let at = |e: String| format!("{shown_path}: {e}");
+    let text = read_bounded(path).map_err(at)?;
     let mut file = zones::parse_zone_file(&text).map_err(at)?;
     if let Some(include) = file.include.take() {
         let shown = clean(&include);
@@ -89,11 +98,12 @@ pub fn load_definitions(root: &Path, path: &Path) -> Result<ZoneFile, String> {
         let included = root.join(&include);
         if !included.is_file() {
             return Err(at(format!(
-                "it includes {shown}, which is not under {}; give the root of the checkout",
-                root.display()
+                "it includes {shown}, which is not in the zones directory; give the root of the \
+                 checkout"
             )));
         }
-        file.add_included(&read_bounded(&included)?).map_err(at)?;
+        let text = read_bounded(&included).map_err(|e| at(format!("{shown} {e}")))?;
+        file.add_included(&text).map_err(at)?;
     }
     Ok(file)
 }
@@ -105,7 +115,11 @@ pub fn is_identity(module: &Module, did: u16, zone: &Zone) -> bool {
 // ---- the connection to one module -------------------------------------------------------------
 
 /// Silent requests in a row after which the rest is not tried.
-const GIVE_UP_AFTER: u32 = 5;
+pub(crate) const GIVE_UP_AFTER: u32 = 5;
+
+/// Requests for the extended session on one connection: the first, and two
+/// more for a module that fell back to the default one.
+const SESSION_REQUESTS: u8 = 3;
 
 /// A module leaves the extended session after five seconds without a request.
 /// Renew it with a second to spare.
@@ -152,7 +166,7 @@ pub(crate) struct Session<'a> {
     /// When the last request the module answered was sent. Its five seconds
     /// run from no later than that, however late the answer was read.
     heard: Instant,
-    asked_extended: bool,
+    session_requests: u8,
     answered: bool,
     silent: u32,
     /// Why nothing more is asked.
@@ -200,7 +214,7 @@ impl<'a> Session<'a> {
             rx,
             extended: false,
             heard: Instant::now(),
-            asked_extended: false,
+            session_requests: 0,
             answered: false,
             silent: 0,
             stopped: None,
@@ -245,31 +259,13 @@ impl<'a> Session<'a> {
             return (None, Err(format!("not tried: {reason}")));
         }
         let mut reply = self.ask(request);
-        // Refusals that the extended session may lift.
-        let refused = matches!(
-            reply,
-            Err(ElmError::Negative(0x22 | 0x31 | 0x33 | 0x7E | 0x7F))
-        );
-        if refused && !self.asked_extended {
-            self.asked_extended = true;
-            match self.ask(&Request::extended_session()) {
-                Ok(_) => {
-                    self.extended = true;
-                    match self.keep_session() {
-                        Ok(()) => reply = self.ask(request),
-                        Err(reason) => self.stopped = Some(reason),
-                    }
-                }
-                Err(e @ ElmError::Negative(_)) => self
-                    .notes
-                    .push(format!("the extended session was not opened: {e}")),
-                Err(e) => {
-                    let unknown = format!("it is not known whether the session opened: {e}");
-                    self.notes.push(unknown.clone());
-                    self.stopped = Some(unknown);
-                    self.elm.abandon();
-                }
-            }
+        // A refusal does not say what it refuses. Right after silence it may be
+        // the late answer to the request before, so it is asked again.
+        if self.silent > 0 && matches!(reply, Err(ElmError::Negative(_))) {
+            reply = self.ask(request);
+        }
+        if self.extended_may_help(&reply) && self.open_extended() {
+            reply = self.ask(request);
         }
         let session = if self.extended { "extended" } else { "default" };
         if reply.as_ref().is_err_and(nothing_from_module) {
@@ -288,6 +284,51 @@ impl<'a> Session<'a> {
         }
         let reply = reply.map_err(|e| self.config.explain(self.source, &e));
         (Some(session), reply)
+    }
+
+    /// Whether a refusal is one the extended session may lift. Never on a
+    /// safety module: its refusal stands.
+    fn extended_may_help(&self, reply: &Result<Vec<u8>, ElmError>) -> bool {
+        if self.module.safety {
+            return false;
+        }
+        match reply {
+            Err(ElmError::Negative(0x22 | 0x31 | 0x33)) => self.session_requests == 0,
+            // "not in this session": also from a module that fell back.
+            Err(ElmError::Negative(0x7E | 0x7F)) => {
+                let fell_back = self.extended && self.session_requests < SESSION_REQUESTS;
+                self.session_requests == 0 || fell_back
+            }
+            _ => false,
+        }
+    }
+
+    /// Asks for the extended session. True when the module is in it.
+    fn open_extended(&mut self) -> bool {
+        self.session_requests += 1;
+        if self.extended {
+            self.notes
+                .push("the module left the extended session; it was asked for again".into());
+        }
+        match self.ask(&Request::extended_session()) {
+            Ok(_) => {
+                self.extended = true;
+                self.stopped = self.keep_session().err();
+                self.stopped.is_none()
+            }
+            Err(e @ ElmError::Negative(_)) => {
+                self.notes
+                    .push(format!("the extended session was not opened: {e}"));
+                false
+            }
+            Err(e) => {
+                let unknown = format!("it is not known whether the session opened: {e}");
+                self.notes.push(unknown.clone());
+                self.stopped = Some(unknown);
+                self.elm.abandon();
+                false
+            }
+        }
     }
 
     pub fn read(&mut self, did: u16) -> Raw {
@@ -358,7 +399,21 @@ pub struct Definitions {
 struct Candidate<'a> {
     variant: Option<&'a Variant>,
     name: &'a str,
-    file: ZoneFile,
+    /// Or why this file cannot be used: it blocks only the unit that needs it.
+    file: Result<ZoneFile, String>,
+}
+
+/// Asked between the requests of a long read; a reason ends it.
+pub type Stop = Box<dyn Fn() -> Option<&'static str>>;
+
+/// Where a long read starts and ends. By default it reads everything.
+#[derive(Default)]
+pub struct Limit {
+    /// The first zone id to read.
+    pub from: Option<u16>,
+    /// About how many characters of zones one result holds.
+    pub characters: Option<usize>,
+    pub stop: Option<Stop>,
 }
 
 /// What to read from a module, checked before anything is opened.
@@ -368,7 +423,15 @@ pub struct ZonePlan<'a> {
     candidates: Vec<Candidate<'a>>,
     named: bool,
     zone: Option<u16>,
-    note: Option<String>,
+    notes: Vec<String>,
+    limit: Limit,
+}
+
+impl ZonePlan<'_> {
+    pub fn limited(mut self, limit: Limit) -> Self {
+        self.limit = limit;
+        self
+    }
 }
 
 pub fn plan_zones<'a>(
@@ -377,36 +440,28 @@ pub fn plan_zones<'a>(
     zone: Option<&str>,
 ) -> Result<ZonePlan<'a>, String> {
     let module = config.profile.module(module_name)?;
-    let load = |variant: Option<&'a Variant>, name: &'a str| {
-        let file = zone_file(config.zones_dir.as_deref(), module, name)?;
-        Ok::<_, String>(Candidate {
-            variant,
-            name,
-            file,
-        })
+    let load = |variant: Option<&'a Variant>, name: &'a str| Candidate {
+        variant,
+        name,
+        file: zone_file(config.zones_dir.as_deref(), module, name),
     };
     let wanted = config.definitions.as_deref();
+    // The person may have named the kind of another module of this car.
+    let elsewhere = |name: &str| config.profile.modules.iter().any(|m| m.has_variant(name));
     let mut named = false;
-    let mut note = None;
-    let candidates = match &module.zone_file {
-        Some(name) => {
-            if wanted.is_some() {
-                note = Some(format!(
-                    "--definitions is for modules that come in several kinds; not used for {}",
-                    module.name
-                ));
-            }
-            vec![load(None, name)?]
-        }
+    let mut notes = Vec::new();
+    let mut candidates: Vec<Candidate> = match &module.zone_file {
+        Some(name) => vec![load(None, name)],
         None if module.variants.is_empty() => {
             return Err(format!("module {} has no zone definitions", module.name));
         }
         None => {
             let mut variants: Vec<&Variant> = module.variants.iter().collect();
             if let Some(wanted) = wanted {
-                variants.retain(|v| v.name.eq_ignore_ascii_case(wanted));
-                named = true;
-                if variants.is_empty() {
+                if module.has_variant(wanted) {
+                    variants.retain(|v| v.name.eq_ignore_ascii_case(wanted));
+                    named = true;
+                } else if !elsewhere(wanted) {
                     return Err(format!(
                         "module {} has these definitions: {}",
                         module.name,
@@ -417,15 +472,30 @@ pub fn plan_zones<'a>(
             variants
                 .into_iter()
                 .map(|v| load(Some(v), &v.zone_file))
-                .collect::<Result<_, _>>()?
+                .collect()
         }
     };
+    if wanted.is_some() && !named {
+        notes.push(format!(
+            "--definitions names no kind of module {}; not used for it",
+            module.name
+        ));
+    }
+    if candidates.iter().all(|c| c.file.is_err()) {
+        // Then nothing can be decoded, whatever the unit turns out to be.
+        candidates.swap_remove(0).file?;
+    }
     let zone = match zone {
         None => None,
         Some(text) => {
             let did =
                 zones::parse_zone_id(text).ok_or("a zone id is four hex digits, like F190")?;
-            if !candidates.iter().any(|c| c.file.zones.contains_key(&did)) {
+            // A file that cannot be read may define it.
+            let may_define = |c: &Candidate| match &c.file {
+                Ok(file) => file.zones.contains_key(&did),
+                Err(_) => true,
+            };
+            if !candidates.iter().any(may_define) {
                 return Err(not_defined(module));
             }
             Some(did)
@@ -436,7 +506,8 @@ pub fn plan_zones<'a>(
         candidates,
         named,
         zone,
-        note,
+        notes,
+        limit: Limit::default(),
     })
 }
 
@@ -472,6 +543,7 @@ pub(crate) struct Opened<'a> {
     pub dids: Vec<u16>,
     /// What was read to tell the variants apart.
     pub identified: Option<Raw>,
+    pub limit: Limit,
 }
 
 impl<'a> ZonePlan<'a> {
@@ -484,7 +556,7 @@ impl<'a> ZonePlan<'a> {
     ) -> Result<Opened<'a>, String> {
         let module = self.module;
         let mut session = Session::open(config, transport, module)?;
-        session.notes.extend(self.note.take());
+        session.notes.append(&mut self.notes);
         let mut identified_by = None;
         let (index, chosen_by) = if module.variants.is_empty() {
             (0, "profile")
@@ -523,11 +595,23 @@ impl<'a> ZonePlan<'a> {
             }
         };
         let chosen = self.candidates.swap_remove(index);
+        let file = match chosen.file {
+            Ok(file) => file,
+            Err(reason) => return Err(session.give_up(reason)),
+        };
+        for other in &self.candidates {
+            if let Err(reason) = &other.file {
+                session
+                    .notes
+                    .push(format!("not needed for this unit, but broken: {reason}"));
+            }
+        }
+        let from = self.limit.from.unwrap_or(0);
         let dids: Vec<u16> = match self.zone {
-            None => chosen.file.zones.keys().copied().collect(),
+            None => file.zones.range(from..).map(|(did, _)| *did).collect(),
             Some(did) => vec![did],
         };
-        if dids.is_empty() || !dids.iter().all(|did| chosen.file.zones.contains_key(did)) {
+        if dids.is_empty() || !dids.iter().all(|did| file.zones.contains_key(did)) {
             return Err(session.give_up(not_defined(module)));
         }
         Ok(Opened {
@@ -538,9 +622,10 @@ impl<'a> ZonePlan<'a> {
                 variant: chosen.variant.map(|v| v.name.clone()),
                 chosen_by,
             },
-            file: chosen.file,
+            file,
             dids,
             identified: identified_by,
+            limit: self.limit,
         })
     }
 }
@@ -571,6 +656,8 @@ pub struct Zones {
     pub session: &'static str,
     pub complete: bool,
     pub zones: Vec<ZoneReading>,
+    /// Where to go on, when one call did not read all of them.
+    pub next_zone: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -611,19 +698,44 @@ pub fn read_zones(
     show_identity: bool,
 ) -> Result<Zones, String> {
     let mut opened = plan.open(config, transport)?;
-    let reads: Vec<Raw> = opened
-        .dids
+    let mut zones: Vec<ZoneReading> = Vec::new();
+    let mut characters = 0;
+    let mut rest = None;
+    // At least one zone is read, so that going on always gets further.
+    for &did in &opened.dids {
+        let stop = opened.limit.stop.as_ref().and_then(|stop| stop());
+        if let Some(reason) = stop.filter(|_| !zones.is_empty()) {
+            rest = Some((did, reason));
+            break;
+        }
+        let raw = opened.session.read(did);
+        let reading = present(opened.module, &opened.file.zones[&did], raw, show_identity);
+        characters += serde_json::to_string(&reading).map_or(0, |text| text.len());
+        let full = opened
+            .limit
+            .characters
+            .is_some_and(|most| characters > most);
+        if full && !zones.is_empty() {
+            rest = Some((did, "one result holds no more"));
+            break;
+        }
+        zones.push(reading);
+    }
+    let mut closed = opened.session.close()?;
+    let decoded = zones
         .iter()
-        .map(|&did| opened.session.read(did))
-        .collect();
-    let closed = opened.session.close()?;
-    let zones: Vec<ZoneReading> = reads
-        .into_iter()
-        .map(|raw| {
-            let zone = &opened.file.zones[&raw.did];
-            present(opened.module, zone, raw, show_identity)
-        })
-        .collect();
+        .flat_map(|z| &z.fields)
+        .any(|f| f.decoded.is_some());
+    closed
+        .notes
+        .extend(config.profile.unverified_note().filter(|_| decoded));
+    let next_zone = rest.map(|(did, reason)| {
+        let next = format!("{did:04X}");
+        closed.notes.push(format!(
+            "{reason}: the rest, from zone {next}, was not read"
+        ));
+        next
+    });
     Ok(Zones {
         source: closed.source,
         profile: config.profile.id.clone(),
@@ -634,8 +746,9 @@ pub fn read_zones(
         } else {
             "default"
         },
-        complete: closed.cleanup.is_none() && zones.iter().all(|z| z.ok),
+        complete: closed.cleanup.is_none() && next_zone.is_none() && zones.iter().all(|z| z.ok),
         zones,
+        next_zone,
         notes: closed.notes,
     })
 }

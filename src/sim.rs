@@ -241,7 +241,12 @@ impl Simulator {
     fn body_computer(&mut self, request: &[u8]) -> String {
         match request {
             [0x19, 0x02, _] => self.codes("652", &[[0x90, 0x03, 0x55, 0x08]]),
-            [0x22, 0xF0, 0x80] => self.identifier("652", 0xF080, &[0x98; 22]),
+            // bytes 1-5 are a part number that names a BSI2010_EV
+            [0x22, 0xF0, 0x80] => self.identifier(
+                "652",
+                0xF080,
+                &[&[0x98, 0x09, 0x15, 0x48, 0x80][..], &[0x98; 17]].concat(),
+            ),
             [0x22, high, low] => self.zone(u16::from_be_bytes([*high, *low])),
             _ => self.other("652", request),
         }

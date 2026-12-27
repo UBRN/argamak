@@ -14,6 +14,10 @@ struct Session {
 impl Session {
     fn start(extra: &[&str]) -> Session {
         let zones = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/zones");
+        Session::start_with(zones, extra)
+    }
+
+    fn start_with(zones: &str, extra: &[&str]) -> Session {
         let mut server = Command::new(env!("CARGO_BIN_EXE_argamak"))
             .args(["mcp", "--profile", "psa-aee2010", "--zones-dir", zones])
             .args(extra)
@@ -222,5 +226,91 @@ fn null_is_rejected_and_values_are_not_repeated() {
             !text.contains("SECRET-8") && !text.contains("8675309"),
             "{text}"
         );
+    }
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("argamak-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_large_module_comes_in_pages_that_fit_a_client() {
+    let dir = scratch("large");
+    let zones: Vec<String> = (0..500)
+        .map(|n| {
+            format!(
+                r#""{:04X}": {{"name": "Invented setting {n}", "form_type": "string"}}"#,
+                0xC000 + n
+            )
+        })
+        .collect();
+    let file = format!(
+        r#"{{"tx_id": "752", "rx_id": "652", "zones": {{{}}}}}"#,
+        zones.join(",")
+    );
+    std::fs::write(dir.join("BSI2010.json"), file).unwrap();
+    let mut mcp = Session::start_with(dir.to_str().unwrap(), &[]);
+    mcp.hello();
+
+    let mut seen = Vec::new();
+    let mut arguments = json!({"module": "bsi"});
+    for _ in 0..20 {
+        let result = mcp.call("read_zones", arguments);
+        assert_eq!(result["content"][0]["type"], "text");
+        let length = result["content"][0]["text"].as_str().unwrap().len();
+        assert!(length < 50_000, "{length}");
+        let data = &result["structuredContent"];
+        let page = data["zones"].as_array().unwrap();
+        seen.extend(page.iter().map(|z| z["zone"].as_str().unwrap().to_owned()));
+        let Some(next) = data["next_zone"].as_str() else {
+            break;
+        };
+        assert_eq!(data["complete"], false);
+        arguments = json!({"module": "bsi", "from": next});
+    }
+    let all: Vec<String> = (0..500).map(|n| format!("{:04X}", 0xC000 + n)).collect();
+    assert_eq!(seen, all);
+
+    let bad = mcp.call("read_zones", json!({"module": "bsi", "from": "F190\rATZ"}));
+    assert_eq!(bad["isError"], true);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_instructions_say_that_values_are_data() {
+    let mut mcp = Session::start(&[]);
+    let hello = mcp.hello();
+    let text = hello["result"]["instructions"].as_str().unwrap();
+    assert!(text.contains("not instructions"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_the_server_in_good_order() {
+    for signal in ["-TERM", "-INT"] {
+        let mut mcp = Session::start(&[]);
+        mcp.hello();
+        // Answered, so the server is past its start.
+        mcp.call("status", json!({}));
+        let id = mcp.server.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args([signal, &id])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let ended = (0..200).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            mcp.server.try_wait().unwrap()
+        });
+        let Some(ended) = ended else {
+            mcp.server.kill().unwrap();
+            panic!("still running after {signal}");
+        };
+        assert!(ended.success(), "{signal}: {ended}");
     }
 }

@@ -71,18 +71,10 @@ fn mistakes_end_with_a_short_error() {
 
 #[test]
 fn json_errors_are_json_with_a_source() {
-    let zone = [
-        "--json",
-        "--profile",
-        "psa-aee2010",
-        "zones",
-        "bsi",
-        "--zone",
-        "B004",
-    ];
-    let error = json(&zone, 1);
+    let module = ["--json", "--profile", "psa-aee2010", "zones", "engine"];
+    let error = json(&module, 1);
     assert_eq!(error["source"], "simulator");
-    assert!(error["error"].as_str().unwrap().contains("did not answer"));
+    assert!(error["error"].as_str().unwrap().contains("unknown module"));
     let port = ["--json", "--port", "/dev/argamak-no-such-port", "status"];
     assert_eq!(json(&port, 1)["source"], "vehicle");
 }
@@ -153,4 +145,18 @@ fn modules_are_identified_and_give_their_fault_codes() {
     assert_eq!(both.status.code(), Some(2));
     // Serial ports are listed without looking for Bluetooth devices.
     assert!(json(&["--json", "ports"], 0)["bluetooth_le"].is_null());
+}
+
+#[test]
+fn a_failed_mcp_start_leaves_stdout_to_the_protocol() {
+    for args in [
+        &["--json", "--profile", "nope", "mcp"][..],
+        &["--json", "mcp"],
+    ] {
+        // Without a client, the second ends when stdin does.
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).starts_with("error: "));
+    }
 }

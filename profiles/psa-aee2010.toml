@@ -2,7 +2,10 @@ id = "psa-aee2010"
 name = "PSA AEE2010: Opel Corsa F and relatives"
 status = "unverified"
 notes = "Module addresses and zone definitions come from public projects and have not been tried on a car by this project."
-serial_note = "PSA module diagnostics are on OBD pins 3/8. An adapter that listens on pins 6/14 needs a bridge cable to reach them. For brakes and steering public sources disagree: they may answer on 6/14."
+# Pins 3/8 on AEE2010, 6/14 on newer cars, where 3/8 carries DoIP:
+# https://github.com/Barracuda09/PyPSADiag/pull/181
+# https://github.com/ludwig-v/arduino-psa-diag/commit/0d1305459
+serial_note = "PSA module diagnostics are usually on OBD pins 3/8, and an adapter that listens on 6/14 then needs a bridge cable. Newer cars answer on 6/14, where a bridge cable is wrong: try without it too. For brakes and steering public sources disagree."
 
 [[modules]]
 name = "bsi"
@@ -10,10 +13,34 @@ label = "Body computer (BSI)"
 tx = "752"
 rx = "652"
 pins = "3/8"
-zone_file = "BSI2010.json"
 identify = ["F080"]
 codes = true
 sources = ["https://github.com/Barracuda09/PyPSADiag/blob/main/json/BMF/BSI2010.json"]
+
+# The body computer exists in two kinds, told apart by the part number in bytes
+# 1-5 of F080. The part numbers are those PSA-RE lists. PyPSADiag has one
+# definition file for the body computer; nothing shows that it fits every part.
+
+[[modules.variants]]
+name = "BSI2010"
+zone_file = "BSI2010.json"
+parts = [
+    "9664992380", "9665547280", "9665547480", "9665547580", "9674744280", "9674745380",
+    "9674980880", "9678355880", "9678355980", "9678356380", "9804067480", "9804764580",
+    "9806098380", "9806098480", "9806098680", "9806687780", "9806687880", "9806687980",
+    "9806688080", "9807054180", "9807531580", "9807531680", "9807532080", "9808029080",
+    "9808029280", "9812334380", "9813137080", "9813137180", "9819849580", "9819849680",
+    "9819850080", "9826902680", "9826902880",
+]
+source = "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.full/BSI/BSI2010/ecu.yml"
+
+[[modules.variants]]
+name = "BSI2010_EV"
+zone_file = "BSI2010.json"
+parts = [
+    "9807682480", "9809154880",
+]
+source = "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/BSI/BSI2010_EV/ecu.yml"
 
 [[modules.fields]]
 zone = "F18C"
@@ -77,6 +104,7 @@ label = "Brakes and stability (ABS/ESP)"
 tx = "6AD"
 rx = "68D"
 codes = true
+safety = true
 sources = [
     "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/ABS/ESP90/ecu.yml",
     "https://github.com/ludwig-v/arduino-psa-diag/blob/master/ECU_LIST.md",
@@ -89,6 +117,7 @@ tx = "744"
 rx = "644"
 pins = "3/8"
 codes = true
+safety = true
 sources = [
     "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/RBG/RBG_SPEED_UDS/ecu.yml",
     "https://github.com/ludwig-v/arduino-psa-diag/blob/master/ECU_LIST.md",
@@ -100,6 +129,7 @@ label = "Power steering"
 tx = "6B5"
 rx = "695"
 codes = true
+safety = true
 sources = [
     "https://github.com/prototux/PSA-RE/blob/master/diag/AEE2010.ev/DAE/DAE_UDS/ecu.yml",
     "https://github.com/Barracuda09/PyPSADiag/blob/main/json/DIRECTN/DAE_UDS.json",

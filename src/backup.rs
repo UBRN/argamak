@@ -310,7 +310,7 @@ pub struct Diff {
 
 /// Reads a backup, which may have been edited or damaged since it was written.
 fn load(path: &Path) -> Result<Backup, String> {
-    let text = read_bounded(path)?;
+    let text = read_bounded(path).map_err(|e| format!("{} {e}", path.display()))?;
     // The parser's own message can quote the file, so only the place is given.
     let mut backup: Backup = serde_json::from_str(&text).map_err(|e| {
         format!(
@@ -372,7 +372,8 @@ pub fn diff(a: &Path, b: &Path, zones_dir: Option<&Path>) -> Result<Diff, String
         return Err("the two backups are of different modules".into());
     }
     let mut notes = Vec::new();
-    let module = profile::load(&a.profile)?.module(&a.module)?.clone();
+    let profile = profile::load(&a.profile)?;
+    let module = profile.module(&a.module)?.clone();
     // Only definitions that both backups were made with may decode a change.
     let name = match &module.zone_file {
         Some(name) => Ok(name),
@@ -489,6 +490,9 @@ pub fn diff(a: &Path, b: &Path, zones_dir: Option<&Path>) -> Result<Diff, String
             fields,
         });
     }
+
+    let decoded = changes.iter().any(|change| !change.fields.is_empty());
+    notes.extend(profile.unverified_note().filter(|_| decoded));
 
     let never_saved: BTreeSet<String> = omitted
         .into_iter()

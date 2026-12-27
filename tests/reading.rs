@@ -1,0 +1,412 @@
+//! What a reading may claim: the whole car, a module's session, the choice of
+//! definitions, and when to stop asking.
+
+use argamak::ops::{self, Config, Source};
+use argamak::profile;
+use argamak::sim::Simulator;
+use argamak::transport::{Command, Transport};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zones")
+}
+
+fn config(profile: &str, definitions: Option<&str>) -> Config {
+    Config {
+        port: None,
+        ble: None,
+        profile: profile::load(profile).unwrap(),
+        zones_dir: Some(fixtures()),
+        definitions: definitions.map(str::to_owned),
+    }
+}
+
+fn psa() -> Config {
+    config("psa-aee2010", None)
+}
+
+fn car(misbehave: &[(&str, &str)]) -> Box<Simulator> {
+    let mut car = Simulator::new();
+    for (command, reply) in misbehave {
+        car.answer(command, reply);
+    }
+    Box::new(car)
+}
+
+/// The simulator posing as a serial port, to see what a real car's results say.
+struct Vehicle(Box<Simulator>);
+
+impl Transport for Vehicle {
+    fn send(&mut self, command: &Command) -> io::Result<()> {
+        self.0.send(command)
+    }
+    fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        self.0.receive(timeout)
+    }
+    fn source(&self) -> Source {
+        Source::Vehicle
+    }
+}
+
+fn vehicle(misbehave: &[(&str, &str)]) -> Box<Vehicle> {
+    Box::new(Vehicle(car(misbehave)))
+}
+
+fn read(config: &Config, car: Box<Simulator>, module: &str) -> Result<ops::Zones, String> {
+    let plan = ops::plan_zones(config, module, None)?;
+    ops::read_zones(config, car, plan, false)
+}
+
+fn zone<'a>(zones: &'a ops::Zones, id: &str) -> &'a ops::ZoneReading {
+    zones.zones.iter().find(|z| z.zone == id).unwrap()
+}
+
+fn times(log: &std::sync::Mutex<Vec<String>>, command: &str) -> usize {
+    log.lock().unwrap().iter().filter(|c| *c == command).count()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("argamak-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn says_engine(text: &str) -> bool {
+    text.contains("7E8") && text.contains("engine")
+}
+
+// ---- the engine unit ----------------------------------------------------------
+
+/// Only the gearbox is heard; it has no code and offers the engine speed.
+const GEARBOX_ONLY: [(&str, &str); 5] = [
+    ("0100", "7E9 06 41 00 00 10 00 00 00"),
+    ("03", "7E9 02 43 00 00 00 00 00 00"),
+    ("07", "7E9 02 47 00 00 00 00 00 00"),
+    ("0A", "7E9 02 4A 00 00 00 00 00 00"),
+    ("010C", "7E9 04 41 0C 1A F8 00 00 00"),
+];
+
+#[test]
+fn a_gearbox_answering_alone_is_not_the_car() {
+    let faults = ops::faults(&psa(), car(&GEARBOX_ONLY)).unwrap();
+    for list in [&faults.stored, &faults.pending, &faults.permanent] {
+        assert!(!list.ok && list.codes.is_none(), "{:?}", list.reason);
+        assert!(list.reason.as_ref().unwrap().contains("7E8"));
+    }
+    assert!(
+        faults.notes.iter().any(|n| says_engine(n)),
+        "{:?}",
+        faults.notes
+    );
+
+    let status = ops::status(&psa(), car(&GEARBOX_ONLY)).unwrap();
+    assert!(!status.car_answers);
+    assert!(says_engine(status.car_reason.as_ref().unwrap()));
+    assert_eq!(status.control_units, ["7E9"]);
+
+    let names = ["rpm".to_owned()];
+    let live = ops::live(&psa(), car(&GEARBOX_ONLY), &names, 1).unwrap();
+    assert!(
+        live.notes.iter().any(|n| says_engine(n)),
+        "{:?}",
+        live.notes
+    );
+}
+
+#[test]
+fn a_value_the_engine_offers_but_does_not_give_is_said_to_be_from_another_unit() {
+    let both = [
+        (
+            "0100",
+            "7E8 06 41 00 00 10 00 00 00\r7E9 06 41 00 00 10 00 00 00",
+        ),
+        ("010C", "7E9 04 41 0C 1A F8 00 00 00"),
+    ];
+    let names = ["rpm".to_owned()];
+    let live = ops::live(&psa(), car(&both), &names, 2).unwrap();
+    assert_eq!(live.readings[0].control_unit.as_deref(), Some("7E9"));
+    assert!(
+        live.notes.iter().any(|n| says_engine(n)),
+        "{:?}",
+        live.notes
+    );
+}
+
+// ---- a car that stops answering ----------------------------------------------
+
+#[test]
+fn live_stops_asking_a_car_that_stopped_answering() {
+    let silent = car(&[("010C", "NO DATA"), ("0105", "NO DATA")]);
+    let log = silent.log();
+    let names = ["rpm".to_owned(), "coolant_temp".to_owned()];
+    let live = ops::live(&psa(), silent, &names, 100).unwrap();
+    assert_eq!(times(&log, "010C") + times(&log, "0105"), 5);
+    for reading in &live.readings {
+        assert_eq!((reading.count, reading.failed), (0, 100));
+        let reason = reading.reason.as_ref().unwrap();
+        assert!(reason.contains("stopped answering"), "{reason}");
+    }
+}
+
+#[test]
+fn one_silent_value_does_not_stop_the_others() {
+    let names = ["rpm".to_owned(), "coolant_temp".to_owned()];
+    let live = ops::live(&psa(), car(&[("010C", "NO DATA")]), &names, 20).unwrap();
+    assert_eq!(live.readings[1].count, 20);
+}
+
+// ---- sessions ----------------------------------------------------------------
+
+const LEFT_SESSION: &str = "652 03 7F 22 7F";
+
+#[test]
+fn a_module_that_fell_back_to_the_default_session_is_reopened() {
+    let mut fallen = Box::new(Simulator::new());
+    fallen.answer_first("22B002", LEFT_SESSION);
+    let log = fallen.log();
+    let zones = read(&psa(), fallen, "bsi").unwrap();
+    assert!(zone(&zones, "B002").ok, "{:?}", zone(&zones, "B002").reason);
+    assert_eq!(times(&log, "1003"), 2);
+    assert!(
+        zones
+            .notes
+            .iter()
+            .any(|n| n.contains("left the extended session"))
+    );
+}
+
+#[test]
+fn a_module_that_keeps_falling_back_is_not_reopened_forever() {
+    let after = ["22B002", "22B003", "22F18C", "22F190"];
+    let stubborn = after.map(|command| (command, LEFT_SESSION));
+    let stubborn = car(&stubborn);
+    let log = stubborn.log();
+    let zones = read(&psa(), stubborn, "bsi").unwrap();
+    assert!(!zone(&zones, "F190").ok);
+    assert_eq!(times(&log, "1003"), 3);
+}
+
+#[test]
+fn a_refusal_after_silence_is_asked_again_before_it_is_believed() {
+    // B004 never answers; its late "not available" lands in the next window.
+    let mut late = Box::new(Simulator::new());
+    late.answer_first("22F18C", "652 03 7F 22 31");
+    let log = late.log();
+    let zones = read(&psa(), late, "bsi").unwrap();
+    assert!(zone(&zones, "F18C").ok, "{:?}", zone(&zones, "F18C").reason);
+    assert_eq!(times(&log, "22F18C"), 2);
+}
+
+#[test]
+fn a_safety_module_gets_no_extended_session() {
+    for (module, unit) in [("abs", "68D"), ("airbag", "644"), ("steering", "695")] {
+        let refusal = format!("{unit} 03 7F 19 7F");
+        let refusing = car(&[("190209", &refusal)]);
+        let log = refusing.log();
+        let error = ops::module_faults(&psa(), refusing, module).err().unwrap();
+        assert!(error.contains("0x7F"), "{error}");
+        assert_eq!(times(&log, "1003"), 0, "{module}");
+    }
+}
+
+// ---- which definitions --------------------------------------------------------
+
+/// F080 of the body computer: a part number in bytes 1 to 5.
+const UNKNOWN_BODY: &str = "652 10 09 62 F0 80 11 11 11\r652 21 11 11 11 00 00 00 00";
+
+#[test]
+fn the_body_computer_is_identified_before_it_is_decoded() {
+    let known = car(&[]);
+    let log = known.log();
+    let zones = read(&psa(), known, "bsi").unwrap();
+    assert_eq!(zones.definitions.chosen_by, "identification");
+    assert_eq!(zones.definitions.variant.as_deref(), Some("BSI2010_EV"));
+    assert!(times(&log, "22F080") == 1);
+
+    let unknown = car(&[("22F080", UNKNOWN_BODY)]);
+    let log = unknown.log();
+    let error = read(&psa(), unknown, "bsi").err().unwrap();
+    assert!(error.contains("BSI2010, BSI2010_EV"), "{error}");
+    assert_eq!(times(&log, "22A001"), 0);
+
+    let named = config("psa-aee2010", Some("bsi2010"));
+    let zones = read(&named, car(&[("22F080", UNKNOWN_BODY)]), "bsi").unwrap();
+    assert_eq!(zones.definitions.chosen_by, "person");
+    // Naming the body computer's kind does not stop the multimedia unit.
+    let zones = read(&named, car(&[]), "ivi").unwrap();
+    assert_eq!(zones.definitions.chosen_by, "identification");
+}
+
+#[test]
+fn a_broken_definition_file_blocks_only_the_unit_that_needs_it() {
+    let dir = scratch("broken");
+    for name in ["RCC.json", "IVI.json"] {
+        std::fs::copy(fixtures().join(name), dir.join(name)).unwrap();
+    }
+    std::fs::write(dir.join("NAC.json"), "{").unwrap();
+    let mut broken = psa();
+    broken.zones_dir = Some(dir.clone());
+    let zones = read(&broken, car(&[]), "ivi").unwrap();
+    assert_eq!(zones.definitions.file, "RCC.json");
+    assert!(
+        zones.notes.iter().any(|n| n.contains("NAC.json")),
+        "{:?}",
+        zones.notes
+    );
+
+    broken.definitions = Some("NAC".into());
+    let error = read(&broken, car(&[]), "ivi").err().unwrap();
+    assert!(error.contains("NAC.json"), "{error}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn definition_errors_name_the_file_but_not_where_it_is() {
+    let dir = scratch("private-place");
+    let mut hidden = psa();
+    hidden.zones_dir = Some(dir.clone());
+    let check = |config: &Config| {
+        let error = read(config, car(&[]), "ivi").err().unwrap();
+        assert!(!error.contains("private-place"), "{error}");
+        assert!(error.contains(".json"), "{error}");
+    };
+    check(&hidden);
+    for name in ["RCC.json", "NAC.json", "IVI.json"] {
+        std::fs::write(dir.join(name), "{").unwrap();
+    }
+    check(&hidden);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn decoded_values_of_an_unverified_profile_say_so() {
+    let zones = read(&psa(), car(&[]), "ivi").unwrap();
+    assert!(
+        zones.notes.iter().any(|n| n.contains("unverified")),
+        "{:?}",
+        zones.notes
+    );
+}
+
+#[test]
+fn a_zone_that_only_a_broken_file_may_define_is_not_called_undefined() {
+    let dir = scratch("broken-zone");
+    for name in ["RCC.json", "IVI.json"] {
+        std::fs::copy(fixtures().join(name), dir.join(name)).unwrap();
+    }
+    std::fs::write(dir.join("NAC.json"), "{").unwrap();
+    let mut broken = psa();
+    broken.zones_dir = Some(dir.clone());
+    assert!(ops::plan_zones(&broken, "ivi", Some("ABCD")).is_ok());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_broken_included_file_is_named() {
+    let dir = scratch("broken-include");
+    let main = r#"{"tx_id": "752", "rx_id": "652", "include_zone_object": "Gone",
+        "zones": {}}"#;
+    std::fs::write(dir.join("BSI2010.json"), main).unwrap();
+    std::fs::write(dir.join("Gone"), [0xFF]).unwrap();
+    let mut broken = psa();
+    broken.zones_dir = Some(dir.clone());
+    let error = ops::plan_zones(&broken, "bsi", None).err().unwrap();
+    assert!(error.contains("Gone cannot be read"), "{error}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_change_decoded_under_an_unverified_profile_says_so() {
+    let dir = scratch("diff-note");
+    let save = |name: &str, misbehave: &[(&str, &str)]| {
+        let dir = dir.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        argamak::backup::save(&psa(), car(misbehave), "ivi", &dir)
+            .unwrap()
+            .file
+    };
+    let first = save("a", &[]);
+    let second = save("b", &[("22A001", "664 04 62 A0 01 02")]);
+    let diff = argamak::backup::diff(&first, &second, Some(&fixtures())).unwrap();
+    assert!(
+        diff.notes.iter().any(|n| n.contains("unverified")),
+        "{:?}",
+        diff.notes
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- a read that is ended early -----------------------------------------------
+
+/// Gives a reason from the `after`th time it is asked.
+fn stop_after(after: u32) -> ops::Stop {
+    let asked = std::cell::Cell::new(0);
+    Box::new(move || {
+        asked.set(asked.get() + 1);
+        (asked.get() > after).then_some("enough")
+    })
+}
+
+#[test]
+fn a_stopped_zone_read_gives_what_it_has_and_leaves_the_session() {
+    let config = psa();
+    let limit = ops::Limit {
+        stop: Some(stop_after(7)),
+        ..ops::Limit::default()
+    };
+    let plan = ops::plan_zones(&config, "bsi", None)
+        .unwrap()
+        .limited(limit);
+    let stopped = car(&[]);
+    let log = stopped.log();
+    let zones = ops::read_zones(&config, stopped, plan, false).unwrap();
+    assert!(!zones.complete);
+    assert_eq!(zones.zones.len(), 7);
+    assert_eq!(zones.next_zone.as_deref(), Some("B003"));
+    assert!(zones.notes.iter().any(|n| n.starts_with("enough")));
+    let log = log.lock().unwrap();
+    assert_eq!(log.last().map(String::as_str), Some("1001"), "{log:?}");
+}
+
+#[test]
+fn a_stopped_live_read_keeps_its_readings() {
+    let names = ["rpm".to_owned()];
+    let stop = Some(stop_after(3));
+    let live = ops::live_until(&psa(), car(&[]), &names, 10, stop).unwrap();
+    let rpm = &live.readings[0];
+    assert_eq!((rpm.count, rpm.failed), (3, 7));
+    assert_eq!(rpm.reason.as_deref(), Some("enough"));
+    assert!(live.notes.iter().any(|n| n.contains("ended early")));
+}
+
+// ---- hints on a real car ------------------------------------------------------
+
+#[test]
+fn the_cable_hint_covers_newer_cars_too() {
+    let silent = vehicle(&[("22F080", "NO DATA"), ("22A001", "NO DATA")]);
+    let plan_of = psa();
+    let plan = ops::plan_zones(&plan_of, "bsi", Some("A001")).unwrap();
+    let error = ops::read_zones(&plan_of, silent, plan, false)
+        .err()
+        .unwrap();
+    for part in ["3/8", "6/14", "without"] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+}
+
+#[test]
+fn a_silent_volvo_is_told_about_29_bit_not_the_ignition_alone() {
+    let volvo = config("volvo-spa", None);
+    let error = ops::faults(&volvo, vehicle(&[("0100", "NO DATA")]))
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("29-bit") && error.contains("2022"),
+        "{error}"
+    );
+    assert!(!error.contains("or the ignition is off"), "{error}");
+    assert!(!error.contains("Possible causes"), "{error}");
+}
