@@ -3,7 +3,7 @@
 
 use super::snapshots::is_name;
 use super::{Plan, Store, StoreError, disk};
-use std::fs;
+use crate::common::read_own;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
@@ -38,7 +38,7 @@ impl Store {
     pub fn load_plan(&self, name: &str) -> Result<Plan, StoreError> {
         let (dir, file) = self.plan_file(name)?;
         let path = dir.join(file);
-        let bytes = fs::read(&path).map_err(|error| match error.kind() {
+        let bytes = read_own(&path).map_err(|error| match error.kind() {
             ErrorKind::NotFound => StoreError::NoPlan(name.into()),
             _ => disk::failed("read", &path)(error),
         })?;

@@ -50,8 +50,35 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 fn program(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap();
     let text = text.split("\nmod tests {").next().unwrap();
-    let lines = text.lines().map(|line| line.split("//").next().unwrap());
-    lines.collect::<Vec<_>>().join("\n")
+    without_comments(text)
+}
+
+/// A comment begins with two strokes outside a string.
+fn without_comments(text: &str) -> String {
+    let code = |line: &'_ str| -> String {
+        let (mut quoted, mut escaped, mut code) = (false, false, String::new());
+        for c in line.chars() {
+            if !quoted && c == '/' && code.ends_with('/') {
+                code.pop();
+                break;
+            }
+            // '"' alone is a character, not the start of a string.
+            let begins = c == '"' && !escaped && !code.ends_with('\'');
+            quoted ^= begins;
+            escaped = c == '\\' && !escaped;
+            code.push(c);
+        }
+        code
+    };
+    text.lines().map(code).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_comment_is_not_looked_for_in_a_string() {
+    assert_eq!(without_comments("a(); // b"), "a(); ");
+    assert_eq!(without_comments("\"//\" => f(), // b"), "\"//\" => f(), ");
+    assert_eq!(without_comments("x == '\"'; // b"), "x == '\"'; ");
+    assert_eq!(without_comments("\"\\\"//\" + c // b"), "\"\\\"//\" + c ");
 }
 
 /// The top level modules that a text names after `crate::`, also in a group.
@@ -335,21 +362,56 @@ fn only_the_simulator_takes_changes() {
 #[test]
 fn nothing_opts_out_of_the_rule_against_crashes() {
     let library = std::fs::read_to_string(source().join("lib.rs")).unwrap();
-    for lint in [
-        "unwrap_used",
+    let lints: Vec<&str> = library
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("clippy::"))
+        .collect();
+    let lints: Vec<&str> = lints
+        .iter()
+        .map(|lint| lint.trim_end_matches(','))
+        .collect();
+    let wanted = [
+        "arithmetic_side_effects",
+        "exit",
         "expect_used",
-        "panic",
+        "get_unwrap",
         "indexing_slicing",
+        "let_underscore_must_use",
+        "panic",
+        "panic_in_result_fn",
+        "print_stderr",
+        "print_stdout",
+        "string_slice",
+        "todo",
+        "unimplemented",
         "unreachable",
-    ] {
-        assert!(library.contains(&format!("clippy::{lint}")), "{lint}");
-    }
+        "unused_result_ok",
+        "unwrap_in_result",
+        "unwrap_used",
+    ];
+    assert_eq!(lints, wanted);
     for file in files(&source()) {
+        if file.ends_with("check.rs")
+            || file.ends_with("tests.rs")
+            || file.components().any(|part| part.as_os_str() == "tests")
+        {
+            continue; // built for tests only
+        }
         let text = program(&file).split_whitespace().collect::<String>();
-        assert!(!text.contains("allow("), "{}", file.display());
-        for part in text.split("[expect(").skip(1) {
-            let reasoned = part.starts_with("clippy::arithmetic_side_effects,reason=\"");
-            assert!(reasoned, "{}", file.display());
+        let place = file.display();
+        assert!(!text.contains("allow("), "{place}");
+        assert!(
+            !text.contains("assert!(") && !text.contains("assert_"),
+            "{place}"
+        );
+        for part in text.split("expect(clippy::").skip(1) {
+            assert!(
+                part.starts_with("arithmetic_side_effects,reason=\""),
+                "{place}"
+            );
         }
     }
+    // The program itself is one call into the library, and there is no other program.
+    let main = std::fs::read_to_string(source().join("main.rs")).unwrap();
+    assert!(main.lines().count() <= 6 && !source().join("bin").exists());
 }

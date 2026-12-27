@@ -1,6 +1,7 @@
 //! Write-once snapshot files: a header line with a checksum, then the content as JSON.
 
 use super::{Snapshot, Store, StoreError, UnitId, disk};
+use crate::common::read_own;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -116,7 +117,7 @@ fn write_copy(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
         written => written?,
     }
     let path = dir.join(&file);
-    if fs::read(&path).map_err(disk::failed("read back", &path))? != bytes {
+    if read_own(&path).map_err(disk::failed("read back", &path))? != bytes {
         return Err(StoreError::ReadBack(name.into()));
     }
     Ok(())
@@ -299,7 +300,7 @@ impl Store {
     fn copies(&self, name: &str) -> [Result<(Vec<u8>, Body), CopyFault>; 2] {
         self.dirs.each_ref().map(|dir| {
             let bytes =
-                fs::read(dir.join(format!("{name}{SUFFIX}"))).map_err(|error| {
+                read_own(&dir.join(format!("{name}{SUFFIX}"))).map_err(|error| {
                     match error.kind() {
                         io::ErrorKind::NotFound => CopyFault::Missing,
                         kind => CopyFault::Unreadable(kind),

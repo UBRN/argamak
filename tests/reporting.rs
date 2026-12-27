@@ -211,6 +211,9 @@ fn a_vehicle_number_is_refused_however_it_is_typed() {
         "W0V\u{a0}ZZZ\u{a0}00000000001",
         "VIN:W0VZZZ00000000001",
         "vinW0VZZZ00000000001",
+        // letters that a VIN does not have, typed for the digits they look like
+        "WOL 0AHL48 81234567",
+        "wol0ahl488I234567",
     ] {
         assert!(refused(number), "{number}");
     }
@@ -250,6 +253,53 @@ fn a_step_that_leaves_the_connection_uncertain_gets_a_new_one_for_the_next() {
     assert!(!found(&report, "permanent fault codes").answered);
     assert!(found(&report, "live rpm").answered);
     assert!(found(&report, "module abs fault codes").answered);
+}
+
+/// An adapter that starts once and then no longer says what it is.
+struct Forgetful(Box<argamak::link::sim::Simulator>, usize);
+
+impl Transport for Forgetful {
+    fn send(&mut self, line: &argamak::link::Line) -> std::io::Result<()> {
+        if line.text() == "ATZ" {
+            self.1 += 1;
+            if self.1 == 2 {
+                self.0.answer("ATZ", "HELLO");
+            }
+        }
+        self.0.send(line)
+    }
+    fn receive(&mut self, timeout: std::time::Duration) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.receive(timeout)
+    }
+    fn source(&self) -> Source {
+        self.0.source()
+    }
+}
+
+#[test]
+fn an_adapter_that_fails_its_reset_is_not_used_again() {
+    let mut opened = 0;
+    let report = report(&psa(), &["bsi", "abs"], || {
+        opened += 1;
+        match opened {
+            1 => Box::new(Forgetful(car(&[]), 0)) as Box<dyn Transport>,
+            _ => vehicle(&[]),
+        }
+    });
+    assert_eq!(opened, 2);
+    assert!(found(&report, "live rpm").answered);
+    assert!(found(&report, "module abs fault codes").answered);
+}
+
+#[test]
+fn a_module_that_may_still_be_in_its_extended_session_is_said_and_gets_a_new_connection() {
+    for left in ["NO DATA", "652 03 7F 10 22 00 00 00 00"] {
+        let faulty = [("22F080", "652 03 7F 22 31 00 00 00 00"), ("1001", left)];
+        let (opened, report) = times_opened(&faulty);
+        assert_eq!(opened, 2, "{left}");
+        let body = &found(&report, "module bsi").detail;
+        assert!(body.contains("default session is not confirmed"), "{body}");
+    }
 }
 
 #[test]

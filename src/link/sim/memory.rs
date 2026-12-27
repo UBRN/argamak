@@ -1,7 +1,7 @@
 //! What the simulated car remembers between two starts of the program: its changed settings, in one
 //! small file. Deleting the file gives a car as it left the factory.
 
-use crate::common::{from_hex, hex, parse_zone_id};
+use crate::common::{from_hex, hex, parse_zone_id, read_own};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::{fs, io};
@@ -20,8 +20,8 @@ impl Memory {
         let Some(path) = &file else {
             return Ok(Memory::default());
         };
-        let changed = match fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|_| {
+        let changed = match read_own(path) {
+            Ok(text) => serde_json::from_slice(&text).map_err(|_| {
                 format!(
                     "the memory of the simulated car, {}, cannot be understood; delete it to start \
                      with a new simulated car",

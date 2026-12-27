@@ -1,7 +1,9 @@
 //! A short text about one car: what answered and what did not. It is made to be posted, so it holds
 //! no value read from the car, no fault code and no path, and nothing that says whose car it is.
 
-use super::{CodeList, faults, identify, live, module_faults, plan_faults, plan_identify, status};
+use super::{
+    CodeList, Identified, faults, identify, live, module_faults, plan_faults, plan_identify, status,
+};
 use crate::car::Config;
 use crate::common::Source;
 use crate::knowledge::VARIANT_IDENTIFIER;
@@ -40,14 +42,15 @@ pub struct TestReport {
 
 type Open<'a> = &'a mut dyn FnMut() -> Result<Box<dyn Transport>, String>;
 
-/// Whether 17 characters can be a vehicle number (VIN): it has no I, O or Q, many digits, and ends in
-/// digits in most cars.
+/// Whether 17 characters can be a vehicle number (VIN): it has many digits, and ends in digits in most
+/// cars.
 fn fits_vehicle_number(text: &[u8]) -> bool {
-    let fits = |b: &u8| b.is_ascii_alphanumeric() && !b"IOQ".contains(&b.to_ascii_uppercase());
-    let digits = |part: &[u8]| part.iter().filter(|b| b.is_ascii_digit()).count();
+    // People type these letters for the digits they look like.
+    let is_digit = |b: &&u8| b.is_ascii_digit() || b"IOQ".contains(&b.to_ascii_uppercase());
+    let digits = |part: &[u8]| part.iter().filter(is_digit).count();
     let end = text.last_chunk::<4>();
     text.len() == 17
-        && text.iter().all(fits)
+        && text.iter().all(u8::is_ascii_alphanumeric)
         && digits(text) >= 6
         && end.is_some_and(|end| digits(end) == 4)
 }
@@ -225,14 +228,29 @@ fn module(config: &Config, open: Open, name: &str) -> Vec<Check> {
 
 fn gives_codes(config: &Config, open: Open, name: &str) -> Result<String, String> {
     let found = module_faults(config, open()?, name)?;
-    match found.ok {
+    let gave = match found.ok {
         true => Ok("a complete list".into()),
         false => Err(or_unknown(found.reason)),
-    }
+    };
+    with_cleanup(gave, found.cleanup)
+}
+
+/// Adds how the module was left, when that is not certain.
+fn with_cleanup(gave: Result<String, String>, cleanup: Option<String>) -> Result<String, String> {
+    let add = |text: String| match &cleanup {
+        Some(cleanup) => format!("{text}; {cleanup}"),
+        None => text,
+    };
+    gave.map(add).map_err(add)
 }
 
 fn kind_of(config: &Config, open: Open, name: &str) -> Result<String, String> {
-    let found = identify(config, open()?, name, false)?;
+    let mut found = identify(config, open()?, name, false)?;
+    let cleanup = found.cleanup.take();
+    with_cleanup(kind_shown(found, name), cleanup)
+}
+
+fn kind_shown(found: Identified, name: &str) -> Result<String, String> {
     if let Some(variant) = found.variant {
         return Ok(format!("identified as {variant}"));
     }

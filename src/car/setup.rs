@@ -65,7 +65,8 @@ impl<T: Transport + ?Sized> Elm<T> {
 
     fn reset(&mut self) -> Result<String, ElmError> {
         let text = self.exchange(&Command::Adapter(AtCommand::Reset), self.timeouts.reset)?;
-        identified(&text)
+        // An adapter that nobody knows must not be used for another conversation either.
+        identified(&text).inspect_err(|e| self.abandon(e))
     }
 
     /// The first reset can be lost, or be answered by what the adapter was still

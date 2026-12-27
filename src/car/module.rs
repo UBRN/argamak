@@ -313,6 +313,8 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             && let Err(e) = self.ask(&Request::default_session())
         {
             let text = format!("the return to the default session is not confirmed: {e}");
+            // Nothing more is asked on this connection. The module falls back by itself in five seconds.
+            self.elm.abandon(&e);
             self.notes.push(text.clone());
             cleanup = Some(text);
         }

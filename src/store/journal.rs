@@ -6,12 +6,11 @@
 //! Each copy is meant to hold every line. A line that only one has is added to the other.
 
 use super::{ChangeState, Plan, Store, StoreError, UnitId, disk};
-use crate::common::ZoneId;
+use crate::common::{ZoneId, read_own};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry as Slot;
-use std::fs;
 
 pub(crate) const JOURNAL: &str = "journal.log";
 pub(crate) const LOG: &str = "attempts.jsonl";
@@ -221,7 +220,7 @@ impl Store {
         let mut journal = Journal::default();
         for dir in &self.dirs {
             let path = dir.join(JOURNAL);
-            journal.add(&fs::read(&path).map_err(disk::failed("read", &path))?)?;
+            journal.add(&read_own(&path).map_err(disk::failed("read", &path))?)?;
         }
         Ok(journal)
     }
@@ -235,7 +234,7 @@ impl Store {
             other => other?,
         };
         let [first, second] = self.dirs.each_ref().map(|dir| dir.join(JOURNAL));
-        let read = |path| fs::read(path).map_err(disk::failed("read", path));
+        let read = |path| read_own(path).map_err(disk::failed("read", path));
         let (in_first, in_second) = (read(&first)?, read(&second)?);
         for (target, has, other) in [
             (&first, &in_first, &in_second),

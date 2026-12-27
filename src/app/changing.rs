@@ -122,8 +122,12 @@ pub fn recover(start: Start, json: bool, accept: &[String]) -> Result<bool, Stri
         notes: Vec::new(),
     };
     settle_change(&person, &mut shop, &accepted, &mut settled)?;
-    close_damaged_lines(&person, &mut shop, &mut settled)?;
-    print(json, &settled, change_text::settled)
+    // What was settled is on disk by now, so it is told whatever happens to the rest.
+    let rest = close_damaged_lines(&person, &mut shop, &mut settled);
+    let whole = rest.is_ok();
+    settled.notes.extend(rest.err());
+    let printed = print(json, &settled, change_text::settled)?;
+    Ok(printed && whole)
 }
 
 fn settle_change(

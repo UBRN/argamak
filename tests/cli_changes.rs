@@ -358,3 +358,43 @@ fn a_snapshot_without_a_good_copy_is_named_in_the_list() {
     assert_eq!(list["snapshots"].as_array().unwrap().len(), 0);
     assert_eq!(list["damaged"][0], name);
 }
+
+#[test]
+fn what_recover_settled_is_told_even_when_the_next_question_is_left() {
+    let home = Home::new("half");
+    let plan = home.plan("on");
+    home.typed(&["apply", &plan], &[LIGHT_ON]);
+    // As after a power cut: the end of the change is missing, and a later line is torn.
+    for copy in ["first", "second"] {
+        let file = home.0.join("store").join(copy).join("journal.log");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let begin = text.lines().find(|line| line.contains("Begin")).unwrap();
+        std::fs::write(&file, format!("{begin}\ntorn")).unwrap();
+    }
+    let (code, out, _) = home.typed(&["recover"], &["recover zone 2327", ""]);
+    assert!(
+        out.contains("holds the new value") && out.contains("verified"),
+        "{out}"
+    );
+    assert!(out.contains("nothing was typed"), "{out}");
+    assert_eq!(code, Some(3));
+}
+
+#[test]
+fn a_store_file_that_is_no_file_does_not_hang_the_program() {
+    let home = Home::new("pipe");
+    home.plan("on");
+    let pipe = home.0.join("store/simulator.json");
+    let _ = std::fs::remove_file(&pipe);
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = home.run(&["dtc"]);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(error.contains("not a file"), "{error}");
+}

@@ -20,6 +20,9 @@ pub struct ModuleFaults {
     /// known; when `ok` is false, a list here is incomplete.
     pub codes: Option<Vec<ModuleCode>>,
     pub reason: Option<String>,
+    /// Why the module may not be back in its default session. It is also one of the notes.
+    #[serde(skip)]
+    pub cleanup: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -66,6 +69,7 @@ pub fn module_faults(
         ok,
         codes: (ok || !codes.is_empty()).then_some(codes),
         reason,
+        cleanup: closed.cleanup,
         notes,
     })
 }

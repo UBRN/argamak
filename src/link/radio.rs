@@ -13,7 +13,7 @@ use std::future::Future;
 use std::io;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::Duration;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 
 /// How long a scan listens.
 const LISTEN: Duration = Duration::from_secs(6);
@@ -30,7 +30,9 @@ const SHORT: Duration = Duration::from_secs(5);
 const WAITING: usize = 2048;
 
 pub(crate) struct Btle {
-    runtime: Runtime,
+    runtime: Handle,
+    /// The threads behind it.
+    threads: Option<Runtime>,
     central: Adapter,
     seen: Vec<Peripheral>,
     connected: Option<Peripheral>,
@@ -49,7 +51,7 @@ fn describe(error: btleplug::Error) -> String {
 
 /// Runs one Bluetooth call, at most for `limit`.
 fn run<T: Send + 'static>(
-    runtime: &Runtime,
+    runtime: &Handle,
     limit: Duration,
     call: impl Future<Output = btleplug::Result<T>> + Send + 'static,
 ) -> Result<T, String> {
@@ -69,11 +71,12 @@ fn run<T: Send + 'static>(
 
 impl Btle {
     pub fn new() -> Result<Btle, String> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let threads = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .map_err(|e| format!("Bluetooth: {e}"))?;
+        let runtime = threads.handle().clone();
         let adapters = run(&runtime, START, async {
             Manager::new().await?.adapters().await
         })?;
@@ -81,6 +84,7 @@ impl Btle {
         let central = central.ok_or("this computer has no Bluetooth adapter")?;
         Ok(Btle {
             runtime,
+            threads: Some(threads),
             central,
             seen: Vec::new(),
             connected: None,
@@ -112,6 +116,15 @@ impl Btle {
             .into_iter()
             .find(|c| c.service_uuid.to_string() == service && c.uuid.to_string() == uuid)
             .ok_or("the adapter lost a characteristic".into())
+    }
+}
+
+impl Drop for Btle {
+    fn drop(&mut self) {
+        // Otherwise a call that blocks its thread would keep the program from ending.
+        if let Some(threads) = self.threads.take() {
+            threads.shutdown_background();
+        }
     }
 }
 

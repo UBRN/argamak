@@ -29,6 +29,9 @@ pub struct Identified {
     pub variant: Option<String>,
     pub variant_reason: Option<String>,
     pub complete: bool,
+    /// Why the module may not be back in its default session. It is also one of the notes.
+    #[serde(skip)]
+    pub cleanup: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -97,6 +100,7 @@ pub fn identify(
         identifiers,
         variant,
         variant_reason,
+        cleanup: closed.cleanup,
         notes: closed.notes,
     })
 }
