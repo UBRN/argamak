@@ -226,13 +226,39 @@ fn a_vehicle_number_is_refused_however_it_is_typed() {
     }
 }
 
+/// How often a report opens the adapter when the car gives these answers.
+fn times_opened(faulty: &[(&str, &str)]) -> (usize, TestReport) {
+    let mut opened = 0;
+    let report = report(&psa(), &["bsi", "abs"], || {
+        opened += 1;
+        vehicle(faulty)
+    });
+    (opened, report)
+}
+
+#[test]
+fn one_connection_is_enough_for_a_whole_report() {
+    let (opened, report) = times_opened(&[]);
+    assert_eq!(opened, 1);
+    assert!(report.checks.iter().all(|check| check.answered));
+}
+
+#[test]
+fn a_step_that_leaves_the_connection_uncertain_gets_a_new_one_for_the_next() {
+    let (opened, report) = times_opened(&[("0A", "STOPPED")]);
+    assert_eq!(opened, 2);
+    assert!(!found(&report, "permanent fault codes").answered);
+    assert!(found(&report, "live rpm").answered);
+    assert!(found(&report, "module abs fault codes").answered);
+}
+
 #[test]
 fn an_adapter_that_drops_out_does_not_put_its_name_into_the_report() {
     let mut opened = 0;
     let mut open = || {
         opened += 1;
         match opened {
-            1 => Ok(vehicle(&[]) as Box<dyn Transport>),
+            1 => Ok(vehicle(&[("0A", "STOPPED")]) as Box<dyn Transport>),
             _ => Err("cannot open /dev/cu.usbserial-SOMEBODY: gone".to_owned()),
         }
     };
@@ -244,7 +270,7 @@ fn an_adapter_that_drops_out_does_not_put_its_name_into_the_report() {
         "{text}"
     );
     assert!(
-        found(&report, "fault codes").detail.contains("again"),
+        found(&report, "live values").detail.contains("again"),
         "{text}"
     );
 }

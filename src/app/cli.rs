@@ -3,10 +3,10 @@
 use super::args::{Cli, Command};
 use super::terminal::aside;
 use super::{Start, change_text, changing, mcp, text};
-use crate::car::Config;
+use crate::car::{Config, Recording};
 use crate::common::{Source, clean};
 use crate::knowledge;
-use crate::link::Target;
+use crate::link::{Target, Transport};
 use crate::read;
 use clap::Parser;
 use serde::Serialize;
@@ -34,34 +34,103 @@ fn store(cli: &Cli) -> Option<PathBuf> {
     cli.store.clone().or_else(home)
 }
 
+/// Whether a command talks to an adapter and only reads.
+fn reads_a_car(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Status
+            | Command::Dtc { .. }
+            | Command::Live { .. }
+            | Command::Identify { .. }
+            | Command::Zones { .. }
+            | Command::Backup { .. }
+            | Command::Report { .. }
+    )
+}
+
+/// The way to the chosen adapter, and the recording of what goes over it when one was asked for.
+struct Links {
+    config: Config,
+    record: Option<PathBuf>,
+    recording: Option<Recording>,
+}
+
+impl Links {
+    /// Opens the adapter. The file is made first, so that a wrong name for it is found before that.
+    fn open(&mut self) -> Result<Box<dyn Transport>, String> {
+        if let (Some(path), None) = (&self.record, &self.recording) {
+            self.recording = Some(Recording::create(path, &self.config)?);
+        }
+        let link = self.config.target.open();
+        match (&self.recording, link) {
+            (Some(recording), Ok(link)) => Ok(recording.wrap(link)),
+            (Some(recording), Err(reason)) => {
+                recording
+                    .note("the adapter could not be opened; the reason was shown to the person");
+                Err(reason)
+            }
+            (None, link) => link,
+        }
+    }
+
+    /// Says where the recording is. One that is not whole makes the command incomplete.
+    fn finish(self, done: Result<bool, String>) -> Result<bool, String> {
+        let (Some(path), Some(recording)) = (self.record, self.recording) else {
+            return done;
+        };
+        let path = clean(&path.display().to_string());
+        let whole = recording.finish();
+        aside(&match &whole {
+            Ok(()) => format!(
+                "recorded in {path}, without the VIN, serial numbers and settings. Read it before you \
+                 share it\n"
+            ),
+            Err(reason) => format!("{path}: {reason}\n"),
+        });
+        done.map(|complete| complete && whole.is_ok())
+    }
+}
+
 fn run(cli: Cli) -> Result<bool, String> {
-    let store = store(&cli);
+    if cli.record.is_some() && !reads_a_car(&cli.command) {
+        return Err(
+            "--record is for the commands that read a car: status, dtc, live, identify, zones, backup \
+             and report"
+                .into(),
+        );
+    }
     let config = Config {
         target: target(&cli),
         profile: knowledge::load(&cli.profile)?,
-        zones_dir: cli.zones_dir,
-        definitions: cli.definitions,
+        zones_dir: cli.zones_dir.clone(),
+        definitions: cli.definitions.clone(),
     };
+    let mut links = Links {
+        config: config.clone(),
+        record: cli.record.clone(),
+        recording: None,
+    };
+    let done = perform(cli, config, &mut links);
+    links.finish(done)
+}
+
+/// Checks the arguments of one command and carries it out.
+fn perform(cli: Cli, config: Config, links: &mut Links) -> Result<bool, String> {
+    let store = store(&cli);
     let json = cli.json;
     match cli.command {
         Command::Profiles => print(json, &read::profiles(&config)?, text::profiles),
         Command::Ports { scan } => print(json, &read::ports(&config, scan)?, text::ports),
-        Command::Status => print(
-            json,
-            &read::status(&config, config.target.open()?)?,
-            text::status,
-        ),
-        Command::Dtc { module: None } => print(
-            json,
-            &read::faults(&config, config.target.open()?)?,
-            text::faults,
-        ),
+        Command::Status => print(json, &read::status(&config, links.open()?)?, text::status),
+        Command::Dtc { module: None } => {
+            print(json, &read::faults(&config, links.open()?)?, text::faults)
+        }
         Command::Dtc {
             module: Some(module),
         } => {
             // Check the arguments before anything is opened.
             read::plan_faults(&config, &module)?;
-            let faults = read::module_faults(&config, config.target.open()?, &module)?;
+            let faults = read::module_faults(&config, links.open()?, &module)?;
             print(json, &faults, text::module_faults)
         }
         Command::Identify {
@@ -69,13 +138,13 @@ fn run(cli: Cli) -> Result<bool, String> {
             show_identity,
         } => {
             read::plan_identify(&config, &module)?;
-            let found = read::identify(&config, config.target.open()?, &module, show_identity)?;
+            let found = read::identify(&config, links.open()?, &module, show_identity)?;
             print(json, &found, text::identified)
         }
         Command::Live { sensors, samples } => {
             // Check the arguments before anything is opened.
             read::plan_live(&sensors, samples)?;
-            let live = read::live(&config, config.target.open()?, &sensors, samples)?;
+            let live = read::live(&config, links.open()?, &sensors, samples)?;
             print(json, &live, text::live)
         }
         Command::Zones {
@@ -84,12 +153,12 @@ fn run(cli: Cli) -> Result<bool, String> {
             show_identity,
         } => {
             let plan = read::plan_zones(&config, &module, zone.as_deref())?;
-            let zones = read::read_zones(&config, config.target.open()?, plan, show_identity)?;
+            let zones = read::read_zones(&config, links.open()?, plan, show_identity)?;
             print(json, &zones, text::zones)
         }
         Command::Backup { module, out } => {
             config.profile.module(&module)?;
-            let written = read::save_backup(&config, config.target.open()?, &module, &out)?;
+            let written = read::save_backup(&config, links.open()?, &module, &out)?;
             print(json, &written, text::written)
         }
         Command::Diff { first, second } => {
@@ -126,7 +195,7 @@ fn run(cli: Cli) -> Result<bool, String> {
             // The report leaves out why the adapter could not be opened again; the person sees it.
             let mut opened = false;
             let mut open = || {
-                let link = config.target.open();
+                let link = links.open();
                 if let Some(reason) = link.as_ref().err().filter(|_| opened) {
                     aside(&format!("not in the report: {}\n", clean(reason)));
                 }

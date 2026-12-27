@@ -29,6 +29,10 @@ pub struct Cli {
     /// Directory for snapshots, plans and the simulated car; ~/.argamak when left out
     #[arg(long, global = true, env = "ARGAMAK_STORE")]
     pub store: Option<PathBuf>,
+    /// Also write the talk with the adapter to this new file; the VIN, serial numbers and settings are
+    /// left out, fault codes and live values are not
+    #[arg(long, global = true, value_name = "FILE")]
+    pub record: Option<PathBuf>,
     /// Print JSON
     #[arg(long, global = true)]
     pub json: bool,

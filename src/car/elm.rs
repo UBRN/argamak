@@ -48,7 +48,7 @@ pub(super) const TIMEOUTS: Timeouts = Timeouts {
 pub type Answers = BTreeMap<CanId, Result<Vec<u8>, ElmError>>;
 
 /// One adapter connection. Methods take `&mut self`: one request at a time.
-pub struct Elm<T: ?Sized = dyn Transport> {
+pub struct Elm<T: Transport + ?Sized = dyn Transport> {
     pub(super) transport: Box<T>,
     /// What first made the state of the connection uncertain. Nothing is sent after that.
     pub(super) lost: Option<String>,
@@ -401,6 +401,15 @@ impl<T: Transport + ?Sized> Elm<T> {
             if received.len() > MAX_REPLY_BYTES {
                 return Err(ElmError::Garbled);
             }
+        }
+    }
+}
+
+/// A link may be used for another conversation, so it has to know when this one went wrong.
+impl<T: Transport + ?Sized> Drop for Elm<T> {
+    fn drop(&mut self) {
+        if let Some(cause) = &self.lost {
+            self.transport.give_up(cause);
         }
     }
 }

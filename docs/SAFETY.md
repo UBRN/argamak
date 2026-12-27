@@ -60,7 +60,7 @@ do not know, find out before you connect.
 ## Before you connect
 
 - Park the car with the parking brake on. Never run Argamak while someone drives.
-- Plug the adapter in and out with the ignition off.
+- Plug the adapter in and out with the ignition off. To read, switch the ignition on and leave the engine off.
 - Use a bridge cable only where the profile calls for it. A PSA cable for pins 3/8 must not go into a Volvo.
 - Run one diagnostic tool at a time.
 - Unplug the adapter when you are done. It can drain the battery.

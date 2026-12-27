@@ -43,7 +43,7 @@ fn code_list(
             return CodeList {
                 ok: false,
                 codes: None,
-                reason: Some(config.explain(source, &e)),
+                reason: Some(config.explain_later(source, &e)),
             };
         }
     };
@@ -92,13 +92,20 @@ pub fn faults(config: &Config, transport: Box<dyn Transport>) -> Result<Faults, 
     if obd.engine_is_silent() {
         notes.push(ENGINE_SILENT.into());
     }
+    let silent = matches!(permanent, Err(ElmError::NoData));
     let list = |reply| code_list(config, source, &units, reply);
+    let mut permanent = list(permanent);
+    if let Some(reason) = permanent.reason.as_mut().filter(|_| silent) {
+        reason.push_str(
+            "; many cars do not give permanent codes. Whether there are any is not known",
+        );
+    }
     Ok(Faults {
         source,
         profile: config.profile.id.clone(),
         stored: list(stored),
         pending: list(pending),
-        permanent: list(permanent),
+        permanent,
         notes,
     })
 }

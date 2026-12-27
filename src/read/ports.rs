@@ -56,6 +56,8 @@ pub struct Ports {
     pub ports: Vec<Port>,
     /// The Bluetooth adapters in range, only when a scan was asked for.
     pub bluetooth_le: Option<Vec<String>>,
+    /// How many other Bluetooth devices were seen, whose names are not told.
+    pub other_bluetooth_devices: Option<usize>,
 }
 
 /// Lists serial ports, and with `scan` the Bluetooth adapters in range.
@@ -65,9 +67,12 @@ pub fn ports(config: &Config, scan: bool) -> Result<Ports, String> {
         kind: port.kind,
         note: port.note,
     });
+    let ports = ports.collect();
+    let found = scan.then(ble::scan).transpose()?;
     Ok(Ports {
         source: config.target.source(),
-        ports: ports.collect(),
-        bluetooth_le: scan.then(ble::scan).transpose()?,
+        ports,
+        other_bluetooth_devices: found.as_ref().map(|found| found.others),
+        bluetooth_le: found.map(|found| found.adapters),
     })
 }

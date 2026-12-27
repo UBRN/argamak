@@ -177,17 +177,32 @@ fn an_upward_use_is_found_however_it_is_written() {
     assert_eq!(upward("use super::super::ble;", link, 3), [""; 0]);
 }
 
-/// Every place that makes a line for the adapter, or that gives its type another name.
-fn makes(text: &str, line: &str) -> bool {
+/// Every use of a type for a line that is not one of the two harmless ones: naming it in a `use`, and
+/// taking one by reference. Rust has many ways to make a value, so the list is of what is fine.
+fn other_uses(text: &str, line: &str) -> Vec<String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    text.match_indices(line).any(|(at, _)| {
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices(line) {
         let (before, after) = (&text[..at], &text[at + line.len()..]);
-        let is_word = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
-        let statement = before.rsplit([';', '{', '}']).next().unwrap_or_default();
-        let renamed =
-            after.starts_with(" as ") || (after.starts_with(';') && statement.contains("type "));
-        is_word && (after.starts_with("::new") || after.starts_with('(') || renamed)
-    })
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        if before.ends_with(part) || after.starts_with(part) {
+            continue;
+        }
+        let statement = before
+            .rsplit([';', '}'])
+            .next()
+            .unwrap_or_default()
+            .trim_start();
+        let named = statement.starts_with("use ") || statement.starts_with("pub use ");
+        let named = named && after.starts_with([';', ',', '}']);
+        let taken = before.ends_with('&') && after.starts_with([')', ',']);
+        if !named && !taken {
+            let start = before.char_indices().rev().nth(30).map_or(0, |(i, _)| i);
+            let end = after.char_indices().nth(20).map_or(after.len(), |(i, _)| i);
+            found.push(format!("{}{line}{}", &before[start..], &after[..end]));
+        }
+    }
+    found
 }
 
 /// The files, below `src`, in which `is_there` finds something.
@@ -204,15 +219,67 @@ fn places(is_there: impl Fn(&str) -> bool) -> Vec<PathBuf> {
 /// but a change request may become a line that changes something.
 #[test]
 fn lines_for_the_adapter_are_made_in_one_place_each() {
-    // The types themselves are written down in link/mod.rs.
-    for (made, place) in [
-        ("Line", "car/command.rs"),
-        ("ChangeLine", "car/change_request.rs"),
+    for (made, place, uses) in [
+        (
+            "Line",
+            "car/command.rs",
+            ["-> Line {", "Line::new(match self {"],
+        ),
+        (
+            "ChangeLine",
+            "car/change_request.rs",
+            ["-> ChangeLine {", "ChangeLine::new(digits(&self"],
+        ),
     ] {
-        let places = places(|text| makes(text, made));
-        let expected = [Path::new(place), Path::new("link/mod.rs")];
-        assert_eq!(places, expected, "{made}");
+        // The types themselves are written down in link/line.rs.
+        let expected = [Path::new(place), Path::new("link/line.rs")];
+        assert_eq!(
+            places(|text| !other_uses(text, made).is_empty()),
+            expected,
+            "{made}"
+        );
+        let found = other_uses(&program(&source().join(place)), made);
+        assert_eq!(found.len(), uses.len(), "{found:#?}");
+        for (found, expected) in found.iter().zip(uses) {
+            assert!(found.contains(expected), "{found}");
+        }
     }
+}
+
+/// The text of a line is private to its file, so this is all that can be done with one. A way to turn
+/// something else into a line would be one more `impl`, `fn` or `derive`.
+#[test]
+fn a_line_has_one_constructor_and_no_other_way_in() {
+    let text = program(&source().join("link/line.rs"));
+    let found: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            ["impl", "#[", "#!["]
+                .iter()
+                .any(|start| line.starts_with(start))
+                || line.contains("fn ")
+                || line.contains("struct ")
+                || line.contains('!')
+        })
+        .filter(|line| !line.contains("format!"))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "#[derive(Clone, Debug, PartialEq, Eq)]",
+            "pub struct Line(String);",
+            "impl Line {",
+            "pub(crate) fn new(text: String) -> Line {",
+            "pub fn text(&self) -> &str {",
+            "pub(super) fn wire(&self) -> Vec<u8> {",
+            "#[derive(Clone, Debug, PartialEq, Eq)]",
+            "pub struct ChangeLine(String);",
+            "impl ChangeLine {",
+            "pub(crate) fn new(text: String) -> ChangeLine {",
+            "pub fn text(&self) -> &str {",
+        ]
+    );
 }
 
 #[test]
@@ -221,17 +288,30 @@ fn a_line_is_found_however_it_is_made() {
         "Line::new(text)",
         "Some(text).map(crate::link::Line::new)",
         "use crate::link::Line as Raw;",
+        "use crate::link::{Line as Raw, Transport};",
         "type Raw = crate::link::Line;",
         "super::Line(text)",
+        "<crate::link::Line>::new(text.to_owned())",
+        "impl From<String> for Line { fn from(text: String) -> Line { Line(text) } }",
+        "let line: Line = text.to_owned().into();",
+        "text.parse::<Line>()",
+        "send(&Line::new(text))",
+        "Line { 0: text }",
+        "struct Hidden(Line);",
+        "macro_rules! raw { () => { Line } }",
+        "fn f(line: &mut Line) {}",
     ] {
-        assert!(makes(text, "Line"), "{text}");
+        assert!(!other_uses(text, "Line").is_empty(), "{text}");
     }
     for text in [
         "ChangeLine::new(text)",
         "use crate::link::Line;",
+        "pub use line::{ChangeLine, Line};",
+        "use super::{Line, Transport};",
         "fn send(&mut self, line: &Line) {}",
+        "send: impl FnOnce(&Line, u8)",
     ] {
-        assert!(!makes(text, "Line"), "{text}");
+        assert_eq!(other_uses(text, "Line"), [""; 0], "{text}");
     }
 }
 

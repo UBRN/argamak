@@ -57,7 +57,19 @@ pub fn ports(p: &Ports) -> (String, bool) {
     }
     if let Some(adapters) = &p.bluetooth_le {
         if adapters.is_empty() {
-            out.push_str("no Bluetooth LE adapters found\n");
+            out.push_str("no Bluetooth LE adapters found");
+            // Tells a missing adapter from Bluetooth that does not work.
+            match p.other_bluetooth_devices {
+                Some(others @ 1..) => say!(
+                    out,
+                    ", but {others} other devices, so Bluetooth works: is the adapter plugged in, and is \
+                     no phone connected to it?"
+                ),
+                _ => say!(
+                    out,
+                    ", and no other device either: is Bluetooth switched on and allowed?"
+                ),
+            }
         }
         for name in adapters {
             say!(out, "ble: {name}");

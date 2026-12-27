@@ -64,7 +64,7 @@ fn nothing_from_module(error: &ElmError) -> bool {
     )
 }
 
-pub struct Session<'a, T: ?Sized = dyn Transport> {
+pub struct Session<'a, T: Transport + ?Sized = dyn Transport> {
     config: &'a Config,
     module: &'a Module,
     source: Source,
@@ -201,8 +201,12 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
                 self.stopped = Some(format!("{GIVE_UP_AFTER} requests in a row got no answer"));
             }
         }
+        // A module that has answered is powered and wired, so silence now is about this request.
         let reply = reply.map_err(|e| Unread {
-            reason: self.config.explain(self.source, &e),
+            reason: match self.answered {
+                true => self.config.explain_later(self.source, &e),
+                false => self.config.explain(self.source, &e),
+            },
             error: Some(e),
         });
         (Some(session), reply)

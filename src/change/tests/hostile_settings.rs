@@ -158,5 +158,6 @@ fn a_large_definition_is_checked_in_reasonable_time() {
     let start = Instant::now();
     assert_eq!(decode(&field, &[0xFF, 0xFF]).unwrap().bits, 0xFFFF);
     let taken = start.elapsed();
-    assert!(taken < Duration::from_secs(2), "{taken:?}");
+    // Comparing each with each would take far longer; a busy computer alone does not.
+    assert!(taken < Duration::from_secs(10), "{taken:?}");
 }

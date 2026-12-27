@@ -1,0 +1,83 @@
+# First reading with a Vgate iCar Pro 2S
+
+One page, in order. It takes about ten minutes, only reads, and has never been done before: this is the first time
+Argamak meets a real adapter and a real car. If a step does not end as it says here, stop there. What you have by
+then is already useful.
+
+It is written for macOS and a petrol car from 2008 or newer with standard OBD-II over CAN, such as an Opel Corsa F.
+Read [SAFETY.md](SAFETY.md) first: a few cars must not be connected at all.
+
+## Before you go to the car
+
+1. Build the program: `cargo build --release`. Run the commands below in this folder.
+2. Allow Bluetooth for the terminal: System Settings, Privacy & Security, Bluetooth.
+3. Close every other car app, also on your phone. The adapter takes one connection at a time.
+4. Make a folder for the files of today:
+
+        mkdir -p ~/first-read
+
+## At the car
+
+Park on level ground with the parking brake on. Then:
+
+1. **Ignition off.** Plug the adapter into the OBD socket.
+2. **Ignition on, engine off.** The dashboard has to be lit. With a start button, press it without the brake or clutch.
+   With the ignition off the car stays silent and every answer below is `NO DATA`.
+3. Look for the adapter. Nothing is connected yet:
+
+        ./target/release/argamak ports --scan
+
+   **Good:** a line `ble: IOS-Vlink`. If yours has another name, use that one below.
+   **Stop** if there is none. The text says whether Bluetooth itself works.
+4. Ask the adapter and the car how they are:
+
+        ./target/release/argamak --ble IOS-Vlink --record ~/first-read/1-status.txt status
+
+   **Good:** `source: vehicle`, a voltage of about 12 V, and `car: answers`. macOS may ask to pair the adapter: accept.
+   **Stop** if the source is `simulator`, or if there is an error.
+5. Read the fault codes:
+
+        ./target/release/argamak --ble IOS-Vlink --record ~/first-read/2-dtc.txt dtc
+
+   **Good:** a list or `no codes` for `stored` and `pending`. An `ERROR` for `permanent` alone is normal: many cars do
+   not give that list, and the text says so.
+6. Read live values:
+
+        ./target/release/argamak --ble IOS-Vlink --record ~/first-read/3-live.txt live rpm coolant_temp vehicle_speed --samples 5
+
+   **Good:** 0 rpm, 0 km/h, and a coolant temperature that fits the weather or the last drive.
+7. Let Argamak write the report. Put in your own car and year:
+
+        ./target/release/argamak --ble IOS-Vlink --record ~/first-read/4-report.txt report --car "Opel Corsa F 1.2" --year 2021 --adapter "Vgate iCar Pro 2S"
+
+8. Do step 5 once more, with another file name. The same codes twice are worth more than once.
+9. **Ignition off.** Unplug the adapter; it can drain the battery.
+10. Start the engine and look at the dashboard. No warning light may be on that was not on before.
+
+**At any time:** if a warning light comes on or the car behaves oddly, switch the ignition off, unplug the adapter and
+stop for today. Write down which step it was.
+
+## If it does not work
+
+| What you see | What to do |
+|---|---|
+| no `ble:` line | Ignition on? Phone app closed? Unplug the adapter, wait ten seconds, plug it in, scan again |
+| Bluetooth is not allowed | Allow the terminal in the system settings, then open a new terminal |
+| does not offer a known OBD adapter service | Stop. Keep the whole line, it says what is missing |
+| the car did not answer | Ignition on, dashboard lit? Try step 4 once more, then stop. Do not try other car profiles |
+| not sent, because the connection was uncertain | Run the same command again. If it happens twice, stop |
+
+**Without Bluetooth LE.** Pair `Android-Vlink` in the Bluetooth settings (PIN 1234, or 0000), look for its port with
+`./target/release/argamak ports`, and put `--port /dev/cu.NAME` in the place of `--ble IOS-Vlink`.
+
+## Afterwards
+
+The files in `~/first-read` hold the talk with the adapter: what was sent, what came, and when. The VIN, serial numbers
+and settings are left out and written as `xx`. Fault codes and live values are in them. A command does not write over
+a file, so a second try needs another name.
+
+Read the report and a recording yourself before you share them. Then compare the fault codes with a second tool, and
+send the report as [CONTRIBUTING.md](../CONTRIBUTING.md) says, good or bad.
+
+**Not on the first day:** modules (`--module`, `identify`, `zones`), another car profile, a bridge cable, a running
+engine.

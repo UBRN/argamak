@@ -13,12 +13,13 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(root().join(name)).unwrap()
 }
 
-const DOCUMENTS: [&str; 9] = [
+const DOCUMENTS: [&str; 10] = [
     "README.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
     "THIRD_PARTY.md",
     "docs/DESIGN.md",
+    "docs/FIRST_READ.md",
     "docs/KNOWLEDGE.md",
     "docs/SAFETY.md",
     "docs/TRY.md",
@@ -115,4 +116,38 @@ fn the_examples_print_what_the_page_says() {
         }
     }
     let _ = std::fs::remove_dir_all(&store);
+}
+
+/// The words of a command as a shell takes them, for the plain quotes used in the documents.
+fn words(command: &str) -> Vec<String> {
+    let parts = command.split('"').enumerate();
+    let words = parts.flat_map(|(at, part)| match at % 2 {
+        0 => part.split_whitespace().map(str::to_owned).collect(),
+        _ => vec![part.to_owned()],
+    });
+    words.collect()
+}
+
+/// At a car nobody can look up what a command was meant to be. `--help` behind it checks the words before
+/// it and opens nothing.
+#[test]
+fn the_commands_of_the_first_reading_exist() {
+    let page = read("docs/FIRST_READ.md");
+    let commands = page.lines().filter_map(|line| {
+        let line = line.strip_prefix("        ")?;
+        line.strip_prefix("./target/release/argamak ")
+    });
+    let commands: Vec<&str> = commands.collect();
+    assert_eq!(commands.len(), 5);
+    for command in commands {
+        let output = Command::new(env!("CARGO_BIN_EXE_argamak"))
+            .args(words(command))
+            .arg("--help")
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{command}: {error}");
+        let recorded = command.contains("--record ~/first-read/");
+        assert!(recorded || command == "ports --scan", "{command}");
+    }
 }

@@ -30,10 +30,12 @@ either. "It is on GitHub" is not a licence.
 ## Test reports
 
 No one has tried Argamak on a real car yet. A report that says "it did not connect" already helps.
+[docs/FIRST_READ.md](docs/FIRST_READ.md) leads through a first reading over Bluetooth LE. In short:
 
 1. Read [docs/SAFETY.md](docs/SAFETY.md), including the list of cars you should not connect to.
-2. Build the program with `cargo build --release`, plug the adapter in, and find its port with
-   `./target/release/argamak ports`.
+2. Build the program with `cargo build --release`, plug the adapter in with the ignition off, then switch the ignition
+   on and leave the engine off. Find the adapter with `./target/release/argamak ports --scan`: a serial adapter has a
+   port for `--port`, a Bluetooth LE one a name for `--ble`.
 3. Ask for the status first, with your port and the profile of your car (`generic-obd` when it has none):
 
         ./target/release/argamak --port /dev/cu.X --profile psa-aee2010 status
@@ -47,6 +49,7 @@ No one has tried Argamak on a real car yet. A report that says "it did not conne
         ./target/release/argamak --port /dev/cu.X --profile psa-aee2010 report \
             --car "Opel Corsa F" --year 2021 --adapter "name on the adapter" --module bsi
 
+   Add `--record talk.txt` when something fails: the file has the talk with the adapter, without identity data.
 5. Read the text, open a "car test report" issue and paste it. Say what you compared it with.
 
 ## Privacy

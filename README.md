@@ -73,9 +73,17 @@ The options that choose the car and the adapter work with every command:
     argamak --port /dev/cu.X --profile psa-aee2010 status
     argamak --port /dev/cu.X --baud 115200 dtc       # many USB adapters need this speed
     argamak --ble IOS-Vlink --profile psa-aee2010 identify ivi
+    argamak --ble IOS-Vlink --record talk.txt dtc    # keeps the talk with the adapter
 
 Nothing connects on its own: a real car is used only when you name the port or the adapter. `--json` gives the same
 structure as the MCP tools, and errors as JSON with `source` and `error`.
+
+The first time at a car, follow [docs/FIRST_READ.md](docs/FIRST_READ.md) step by step.
+
+`--record FILE` works with every command that reads a car. It writes what went to the adapter and what came back into a
+new file that only you can read, with times. The VIN, serial numbers and all settings are left out; fault codes and
+live values are in it. When something goes wrong, this file is what helps most in a bug report. The MCP server cannot
+record.
 
 "No codes" is said only when every control unit that is known to be there gave a complete, empty list. What could not
 be read is an error or `null`, never a zero. Exit status: 0 everything asked for was read or done, 3 a part of it was

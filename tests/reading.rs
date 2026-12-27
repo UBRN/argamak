@@ -524,3 +524,52 @@ fn nothing_more_is_sent_after_a_mistake_in_the_program() {
     assert_eq!(times(&log, "1003"), 1);
     assert_eq!(log.lock().unwrap().last().unwrap(), "22B002");
 }
+
+// ---- silence after an answer ----------------------------------------------------------
+
+/// Seen with this kind of adapter on a real car: 03 and 07 are answered and 0A is not.
+#[test]
+fn a_car_without_permanent_codes_is_not_told_to_check_its_ignition() {
+    let faults = read::faults(&psa(), vehicle(&[("0A", "NO DATA")])).unwrap();
+    assert!(faults.stored.ok && faults.pending.ok);
+    assert!(!faults.permanent.ok && faults.permanent.codes.is_none());
+    let reason = faults.permanent.reason.unwrap();
+    assert!(reason.contains("many cars do not"), "{reason}");
+    for wrong in ["ignition", "seated", "wiring", "cable"] {
+        assert!(!reason.contains(wrong), "{reason}");
+    }
+    // The same for the other lists and values: the car did answer the first question.
+    let faults = read::faults(&psa(), vehicle(&[("07", "NO DATA")])).unwrap();
+    let reason = faults.pending.reason.unwrap();
+    assert!(
+        reason.contains("NO DATA") && !reason.contains("ignition"),
+        "{reason}"
+    );
+    let live = read::live(&psa(), vehicle(&[("010C", "NO DATA")]), &names(&["rpm"]), 1).unwrap();
+    let reason = live.readings[0].reason.as_deref().unwrap();
+    assert!(!reason.contains("ignition"), "{reason}");
+}
+
+#[test]
+fn a_silent_zone_of_a_module_that_answers_is_not_blamed_on_the_wiring() {
+    let zones = common::read_zones(&psa(), vehicle(&[]), "bsi", None).unwrap();
+    let reason = zone(&zones, "B004").reason.as_deref().unwrap();
+    assert!(
+        !reason.contains("ignition") && !reason.contains("cable"),
+        "{reason}"
+    );
+    // A module that never answers still gets the likely reasons.
+    let silent = common::read_zones(
+        &psa(),
+        vehicle(&[("22A001", "NO DATA")]),
+        "bsi",
+        Some("A001"),
+    );
+    let named = config("psa-aee2010", Some("BSI2010_EV"));
+    assert!(silent.is_ok(), "it was identified before");
+    let mute = [("22A001", "NO DATA"), ("22F080", "NO DATA")];
+    let error = common::read_zones(&named, vehicle(&mute), "bsi", Some("A001"))
+        .err()
+        .unwrap();
+    assert!(error.contains("ignition"), "{error}");
+}

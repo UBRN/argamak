@@ -41,6 +41,19 @@ impl Config {
     }
 }
 
+impl Config {
+    /// The same for a connection on which somebody has answered before: silence is then no sign of the
+    /// ignition or the wiring.
+    pub fn explain_later(&self, source: Source, error: &ElmError) -> String {
+        match error {
+            ElmError::NoData => {
+                "no answer to this request (NO DATA), although others were answered".into()
+            }
+            _ => self.explain(source, error),
+        }
+    }
+}
+
 /// Whether a real car gave nothing at all to work with.
 pub fn silent_car(source: Source, error: &ElmError) -> bool {
     let silent = matches!(

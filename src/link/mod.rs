@@ -6,56 +6,28 @@
 //! one. No setting can send a change to a real adapter: there is no function that would take it.
 
 pub mod ble;
+mod line;
 mod radio;
+mod reused;
 pub mod serial;
 pub mod sim;
 mod target;
 
+pub use line::{ChangeLine, Line};
+pub use reused::Reused;
 pub use target::Target;
 
 use crate::common::Source;
 use std::io;
 use std::time::Duration;
 
-/// One line for an adapter that changes nothing in the car. Only the car layer makes one, from a
-/// fixed adapter command or a request that passed the guard; a test looks for any other place.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Line(String);
-
-impl Line {
-    pub(crate) fn new(text: String) -> Line {
-        Line(text)
-    }
-
-    pub fn text(&self) -> &str {
-        &self.0
-    }
-
-    /// The bytes on the wire.
-    fn wire(&self) -> Vec<u8> {
-        format!("{}\r", self.0).into_bytes()
-    }
-}
-
-/// One line that changes something in a car. Only the car layer makes one, from a change request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChangeLine(String);
-
-impl ChangeLine {
-    pub(crate) fn new(text: String) -> ChangeLine {
-        ChangeLine(text)
-    }
-
-    pub fn text(&self) -> &str {
-        &self.0
-    }
-}
-
 pub trait Transport: Send {
     fn send(&mut self, line: &Line) -> io::Result<()>;
     /// Waits up to `timeout` for more bytes. `None` means nothing arrived.
     fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>>;
     fn source(&self) -> Source;
+    /// Told at the end of a conversation after which nobody knows what state the adapter is in.
+    fn give_up(&mut self, _cause: &str) {}
 }
 
 /// A link that also takes changes. Only the simulator is one. The compiler keeps every other layer

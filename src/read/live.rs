@@ -146,7 +146,7 @@ impl Sampling {
         let answers = match obd.elm.request(&Request::current_data(self.sensor.pid)) {
             Ok(answers) => answers,
             Err(e) => {
-                self.reason = Some(config.explain(obd.elm.source(), &e));
+                self.reason = Some(config.explain_later(obd.elm.source(), &e));
                 return Some(e != ElmError::NoData);
             }
         };

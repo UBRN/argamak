@@ -150,6 +150,38 @@ fn known_channel(services: &[Service]) -> Option<Channel> {
     })
 }
 
+/// The services of a device with their characteristics, for a person to pass on. The numbers are those of
+/// a kind of device, not of one device.
+fn offered(services: &[Service]) -> String {
+    let short = |uuid: &str| {
+        let base = uuid.strip_prefix("0000");
+        let base = base.and_then(|rest| rest.strip_suffix("-0000-1000-8000-00805f9b34fb"));
+        clean(base.unwrap_or(uuid))
+    };
+    let one = |service: &Service| {
+        let parts = service.characteristics.iter().map(|c| {
+            let can = [
+                (c.notify, " notify"),
+                (c.write, " write"),
+                (c.write_without_response, " send"),
+            ];
+            let can = can
+                .into_iter()
+                .filter_map(|(able, word)| able.then_some(word));
+            format!("{}{}", short(&c.uuid), can.collect::<String>())
+        });
+        format!(
+            "{} ({})",
+            short(&service.uuid),
+            parts.collect::<Vec<_>>().join(", ")
+        )
+    };
+    match services.is_empty() {
+        true => "nothing".into(),
+        false => services.iter().map(one).collect::<Vec<_>>().join("; "),
+    }
+}
+
 /// The bytes every Bluetooth LE device takes in one write.
 const PIECE: usize = 20;
 
@@ -159,8 +191,13 @@ impl Ble {
     /// device without a known adapter service is let go again.
     pub fn connect(name: &str, mut radio: Box<dyn Radio>) -> Result<Ble, String> {
         check_name(name)?;
-        let found = radio.scan()?;
-        let mut matching = found.iter().filter(|device| device.name == name);
+        let named = |device: &Found| device.name == name;
+        let mut found = radio.scan()?;
+        if !found.iter().any(named) {
+            // An adapter that was let go a moment ago can take a while to show itself again.
+            found = radio.scan()?;
+        }
+        let mut matching = found.iter().filter(|device| named(device));
         let device = matching.next().ok_or_else(|| {
             format!(
                 "no Bluetooth device called {name} was found. Is the adapter powered, and is no \
@@ -176,7 +213,9 @@ impl Ble {
         let Some(channel) = known_channel(&services) else {
             radio.disconnect();
             return Err(format!(
-                "{name} does not offer a known OBD adapter service; nothing was written to it"
+                "{name} does not offer a known OBD adapter service; nothing was written to it. It \
+                 offers: {}. Send this line with the name of the adapter, so that it can be added",
+                offered(&services)
             ));
         };
         // From here on, dropping the value disconnects.
@@ -235,14 +274,30 @@ pub fn open(name: &str) -> Result<Ble, String> {
     Ble::connect(name, Box::new(Btle::new()?))
 }
 
-/// The names in range that look like OBD adapters. Nothing is connected. Other
-/// devices nearby are not listed: their names are other people's.
-pub fn scan() -> Result<Vec<String>, String> {
-    let found = Btle::new()?.scan()?;
+/// What is in range.
+#[derive(Debug, PartialEq, Eq)]
+pub struct InRange {
+    /// The names that look like OBD adapters.
+    pub adapters: Vec<String>,
+    /// How many other devices there are. Their names are other people's and are not told, but a number
+    /// above zero shows that Bluetooth works and that the adapter is what is missing.
+    pub others: usize,
+}
+
+/// Looks for adapters. Nothing is connected.
+pub fn scan() -> Result<InRange, String> {
+    Ok(sorted_out(Btle::new()?.scan()?))
+}
+
+fn sorted_out(found: Vec<Found>) -> InRange {
     let names = found.into_iter().map(|device| device.name);
-    let mut names: Vec<String> = names.filter(|name| is_adapter_name(name)).collect();
-    names.sort();
-    Ok(names.iter().map(|name| clean(name)).collect())
+    let (mut adapters, others): (Vec<String>, Vec<String>) =
+        names.partition(|name| is_adapter_name(name));
+    adapters.sort();
+    InRange {
+        adapters: adapters.iter().map(|name| clean(name)).collect(),
+        others: others.len(),
+    }
 }
 
 #[cfg(test)]
@@ -286,6 +341,8 @@ mod tests {
         line: Vec<u8>,
         car: Simulator,
         refuses_subscribe: bool,
+        /// How many scans it does not show up in.
+        hidden_scans: usize,
     }
 
     /// A radio that reaches the simulated adapter.
@@ -310,6 +367,10 @@ mod tests {
     impl Radio for Fake {
         fn scan(&mut self) -> Result<Vec<Found>, String> {
             self.air().calls.push("scan".into());
+            if self.air().hidden_scans > 0 {
+                self.air().hidden_scans -= 1;
+                return Ok(Vec::new());
+            }
             let found = self.air().found.clone();
             Ok(found
                 .iter()
@@ -379,6 +440,14 @@ mod tests {
     }
 
     #[test]
+    fn other_devices_are_counted_and_not_named() {
+        let mut radio = Fake::new(&["Kitchen lamp", "IOS-Vlink", "Anna's phone"], vgate());
+        let found = sorted_out(radio.scan().unwrap());
+        assert_eq!(found.adapters, ["IOS-Vlink"]);
+        assert_eq!(found.others, 2);
+    }
+
+    #[test]
     fn another_device_is_not_even_looked_for() {
         let fake = Fake::new(&["Govee_H6008"], vgate());
         assert!(
@@ -427,9 +496,26 @@ mod tests {
             let fake = Fake::new(&["IOS-Vlink"], services);
             let error = fake.connect("IOS-Vlink").err().unwrap();
             assert!(error.contains("nothing was written"), "{error}");
+            // what it does offer, so that one try at the car is enough to add it
+            let offered = fake.air().services.first().map(|s| s.uuid[4..8].to_owned());
+            assert!(offered.is_none_or(|uuid| error.contains(&uuid)), "{error}");
             assert_eq!(fake.air().calls, ["scan", "connect 0", "disconnect"]);
             assert!(fake.air().writes.is_empty());
         }
+    }
+
+    /// An adapter may take a while to show itself again after a connection was closed.
+    #[test]
+    fn an_adapter_that_is_not_seen_at_once_is_looked_for_once_more() {
+        let fake = Fake::new(&["IOS-Vlink"], vgate());
+        fake.air().hidden_scans = 1;
+        assert!(fake.connect("IOS-Vlink").is_ok());
+        assert_eq!(fake.air().calls[..3], ["scan", "scan", "connect 0"]);
+
+        let fake = Fake::new(&["IOS-Vlink"], vgate());
+        fake.air().hidden_scans = 5;
+        assert!(fake.connect("IOS-Vlink").is_err());
+        assert_eq!(fake.air().calls, ["scan", "scan"]);
     }
 
     #[test]

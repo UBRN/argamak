@@ -6,7 +6,7 @@ use crate::car::Config;
 use crate::common::Source;
 use crate::knowledge::VARIANT_IDENTIFIER;
 use crate::knowledge::definitions::data_looks_like_identity;
-use crate::link::Transport;
+use crate::link::{Reused, Transport};
 use serde::Serialize;
 
 /// What only the person knows.
@@ -102,12 +102,17 @@ pub fn test_report(
     for name in modules {
         config.profile.module(name)?;
     }
-    let state = status(config, open()?);
-    // The reason names the port or the adapter, and that can be a person's name.
-    let mut reopen = || {
-        open().map_err(|_| "the adapter could not be opened again after the first step".to_owned())
+    let link = Reused::default();
+    let state = status(config, link.next(&mut *open)?);
+    // The same connection is used to the end, unless a step leaves it uncertain. The reason names the
+    // port or the adapter, and that can be a person's name.
+    let mut next = || {
+        link.next(&mut *open).map_err(|_| {
+            "the step before this one lost the connection, and the adapter could not be opened again"
+                .to_owned()
+        })
     };
-    let open: Open = &mut reopen;
+    let open: Open = &mut next;
     let mut checks = Vec::new();
     let source = match state {
         Err(reason) => {

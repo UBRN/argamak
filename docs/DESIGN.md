@@ -29,12 +29,13 @@ cars; every client uses the same core. Brand knowledge lives in data files, not 
 
 ## Profiles
 
-`profiles/<id>.toml`: id, display name, transport notes, status (`simulated`, `unverified`, `verified`), and modules
+`knowledge/<brand>/<family>.toml`: id, display name, transport notes, status (`simulated`, `unverified`, `verified`), and modules
 (name, tx id, rx id, optional pins, optional external zone file, source URL for each address). Do not invent addresses:
 a module without a public source is left out.
 
 - `generic-obd`: standard OBD-II only, any car.
-- `psa-aee2010`: Opel Corsa F and relatives. Body computer 752/652 (`BSI2010.json`), multimedia 764/664 (RCC, NAC or IVI, chosen
+- `psa-aee2010`: Opel Corsa F and relatives. Body computer 752/652 (two kinds, told apart by
+  identification, both with `BSI2010.json`), multimedia 764/664 (RCC, NAC or IVI, chosen
   by identification). Diagnostic line on OBD pins 3/8; an adapter listening on 6/14 needs a bridge cable. Status: unverified.
 - `volvo-spa`: Volvo XC60 2018 and relatives. Standard OBD-II, and identification of listed modules over 29-bit CAN.
   Status: unverified.
@@ -56,10 +57,13 @@ are GPL-2.0 and are not copied into this repository; tests use small hand-writte
 | Compare two backups offline | `argamak diff A B` | not in MCP |
 | Identify a module | `argamak identify <module>` | `identify` |
 | Plan one change | `argamak plan <module> <zone> <field> <value>` | `create_plan`, `show_plan` |
-| Plan a restore | `argamak plan-restore <module> <zone> --from BACKUP` | not in MCP |
+| Plan a restore | `argamak plan-restore <module> <zone> --from SNAPSHOT` | not in MCP |
 | Undo, restore, recover, simulator only | `argamak undo`, `restore`, `recover` | never in MCP |
 | Apply a plan, simulator only | `argamak apply PLAN` | never in MCP |
 | Start the MCP server on stdio | `argamak mcp` | |
+
+`--record FILE` writes the conversation with the adapter into a new file, for commands that read a car and never over MCP.
+Identity data and the content of settings are left out before anything is written (`src/car/cover.rs`).
 
 `--json` on every CLI command prints the same structure the MCP tool returns. A backup is never overwritten and records
 source, profile, module, time and the raw hex of each zone; the VIN zone is left out and listed as omitted.
@@ -70,7 +74,9 @@ The MCP server takes its target from its start arguments. A client cannot switch
 
 - **Identify before decoding.** A module that exists in several variants (PSA multimedia: RCC, NAC, IVI) is identified
   first. Definitions are used only when the identification matches, or when the person names them, which is then stated in
-  the result. Otherwise raw bytes only. A wrong definition file gives believable wrong values, so guessing is not allowed.
+  the result. Otherwise nothing of its settings is read, and the result says why. A wrong definition file gives believable wrong
+  values, so guessing is not allowed. Without definitions it is not known either which zones there are, and trying
+  numbers on a car is not offered.
 - **Definitions are strict.** A key the decoder does not know makes that field undecoded with a reason. Scale, offset and
   sign are applied or the field is refused.
 - **Bluetooth LE transport.** Explicit `--ble <name>`. Argamak writes only to a device whose name and services match a
@@ -95,7 +101,8 @@ The MCP server takes its target from its start arguments. A client cannot switch
    shell could imitate a person, which is one reason rule 1 exists.
 5. Before writing: re-read; if identification or old bytes differ from the plan, stop. Write once, never repeat blindly
    after a timeout, read back, compare bytes. The first problem stops everything and says what is known and unknown.
-6. A restore is a plan built from a backup of the same module; a backup of another module or unit is refused.
+6. A restore is a plan built from a snapshot of the same unit; a snapshot of another module or unit is refused. The file
+   that `backup` writes is for comparing only: it leaves the serial number out, so nobody can tell which unit it is from.
 7. Every attempt is appended to a local log without identity data.
 
 Security access for coding uses the published PSA seed/key function with the unit's coding key. There is one attempt; a
