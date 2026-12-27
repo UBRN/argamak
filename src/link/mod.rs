@@ -58,8 +58,8 @@ pub trait Transport: Send {
     fn source(&self) -> Source;
 }
 
-/// A link that also takes changes. Only the simulator is one, and nothing outside this file can make
-/// another:
+/// A link that also takes changes. Only the simulator is one. The compiler keeps every other layer
+/// from making another, and tests/layers.rs finds one that is made in this layer:
 ///
 /// ```compile_fail
 /// use argamak::link::{ChangeLine, ChangeTransport, serial::Serial};
@@ -75,10 +75,11 @@ pub trait ChangeTransport: Transport + sealed::Sealed {
 
 mod sealed {
     pub trait Sealed {}
-    impl Sealed for super::sim::Simulator {}
+    impl Sealed for crate::link::sim::Simulator {}
 }
 
-/// Stops the build when a type is a [`ChangeTransport`]: the name `known` then has two meanings.
+/// Stops the build when a type is a [`ChangeTransport`]: the name `known` then has two meanings. This
+/// is a second look at the links to real cars; a new one belongs in the list below.
 macro_rules! cannot_change_a_car {
     ($($link:ty),+) => {$(
         const _: fn() = || {

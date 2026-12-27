@@ -88,17 +88,36 @@ fn used(text: &str) -> BTreeSet<String> {
     found
 }
 
-/// Every use of a layer that `allowed` does not name.
-fn upward(text: &str, layer: &str, allowed: &[&str]) -> Vec<String> {
+/// How deep the module of a file is: 1 for `link/mod.rs`, 2 for `link/serial.rs`.
+fn depth(file: &Path) -> usize {
+    let parts = file.strip_prefix(source()).unwrap().components().count();
+    parts - usize::from(file.ends_with("mod.rs"))
+}
+
+/// Every use of a layer that `allowed` does not name. `depth` is that of the file: as many `super::`
+/// lead to the same place as `crate::`.
+fn upward(text: &str, (layer, allowed): (&str, &[&str]), depth: usize) -> Vec<String> {
     let known: Vec<&str> = LAYERS.iter().map(|(name, _)| *name).collect();
-    used(text)
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let way_out = "super::".repeat(depth);
+    let named = used(&text.replace(&way_out, "crate::"));
+    let named = named
         .into_iter()
         .filter(|name| name != layer && !allowed.contains(&name.as_str()))
         .map(|name| match known.contains(&name.as_str()) {
             true => format!("{layer} uses {name}"),
             false => format!("{layer} uses {name}, which is no layer"),
-        })
-        .collect()
+        });
+    // Ways to write a use that would hide what it names. Nobody needs them.
+    let uses = text.split(';').filter_map(|part| part.split_once("use "));
+    let hiding = uses.map(|(_, path)| path).filter(|path| {
+        let in_a_group = path
+            .split_once('{')
+            .is_some_and(|(_, group)| group.contains("super::"));
+        in_a_group || path.contains("crate as ") || path.contains("super as ")
+    });
+    let hiding = hiding.map(|path| format!("{layer} hides what it uses in \"use {path}\""));
+    named.chain(hiding).collect()
 }
 
 #[test]
@@ -108,7 +127,7 @@ fn no_layer_reaches_upward() {
         let files = files(&source().join(layer));
         assert!(!files.is_empty(), "{layer} has no files");
         for file in files {
-            let found = upward(&program(&file), layer, allowed);
+            let found = upward(&program(&file), (layer, allowed), depth(&file));
             wrong.extend(
                 found
                     .into_iter()
@@ -138,30 +157,95 @@ fn an_upward_use_is_found_however_it_is_written() {
         "use crate::{common::hex, car::{Elm, Request}};",
         "fn f() { crate::app::cli::main(); }",
         "use crate::{\n    common::{hex, clean},\n    read,\n};",
+        "use super::super::read as upward;",
+        "fn f() { super::super::car::SENSORS.len(); }",
+        "use super::{Line, super::car::Elm};",
+        "use crate as top;",
+        "use super::super as top;",
     ] {
-        assert_eq!(upward(text, link.0, link.1).len(), 1, "{text}");
+        assert_eq!(upward(text, link, 2).len(), 1, "{text}");
     }
-    assert!(upward("use crate::common::hex;", link.0, link.1).is_empty());
-    assert!(upward("use crate::link::Line;", link.0, link.1).is_empty());
+    for fine in [
+        "use crate::common::hex;",
+        "use crate::link::Line;",
+        "use super::{Line, serial::Serial as Port};",
+        "use super::super::common::hex;",
+    ] {
+        assert_eq!(upward(fine, link, 2), [""; 0], "{fine}");
+    }
+    // From a deeper file the same words stay inside the layer.
+    assert_eq!(upward("use super::super::ble;", link, 3), [""; 0]);
+}
+
+/// Every place that makes a line for the adapter, or that gives its type another name.
+fn makes(text: &str, line: &str) -> bool {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    text.match_indices(line).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + line.len()..]);
+        let is_word = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let statement = before.rsplit([';', '{', '}']).next().unwrap_or_default();
+        let renamed =
+            after.starts_with(" as ") || (after.starts_with(';') && statement.contains("type "));
+        is_word && (after.starts_with("::new") || after.starts_with('(') || renamed)
+    })
+}
+
+/// The files, below `src`, in which `is_there` finds something.
+fn places(is_there: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut found = files(&source());
+    found.retain(|file| is_there(&program(file)));
+    let short = |file: PathBuf| file.strip_prefix(source()).unwrap().to_owned();
+    let mut found: Vec<PathBuf> = found.into_iter().map(short).collect();
+    found.sort();
+    found
 }
 
 /// Nothing but a fixed command or a request that passed the guard may become a line, and nothing
 /// but a change request may become a line that changes something.
 #[test]
 fn lines_for_the_adapter_are_made_in_one_place_each() {
+    // The types themselves are written down in link/mod.rs.
     for (made, place) in [
-        ("Line::new(", "car/command.rs"),
-        ("ChangeLine::new(", "car/change_request.rs"),
+        ("Line", "car/command.rs"),
+        ("ChangeLine", "car/change_request.rs"),
     ] {
-        let mut places = Vec::new();
-        for file in files(&source()) {
-            let text = program(&file);
-            let mut uses = text.match_indices(made);
-            let starts_here = |at: usize| !text[..at].ends_with(|c: char| c.is_alphanumeric());
-            if uses.any(|(at, _)| starts_here(at)) {
-                places.push(file.strip_prefix(source()).unwrap().to_owned());
-            }
-        }
-        assert_eq!(places, [Path::new(place)], "{made}");
+        let places = places(|text| makes(text, made));
+        let expected = [Path::new(place), Path::new("link/mod.rs")];
+        assert_eq!(places, expected, "{made}");
     }
+}
+
+#[test]
+fn a_line_is_found_however_it_is_made() {
+    for text in [
+        "Line::new(text)",
+        "Some(text).map(crate::link::Line::new)",
+        "use crate::link::Line as Raw;",
+        "type Raw = crate::link::Line;",
+        "super::Line(text)",
+    ] {
+        assert!(makes(text, "Line"), "{text}");
+    }
+    for text in [
+        "ChangeLine::new(text)",
+        "use crate::link::Line;",
+        "fn send(&mut self, line: &Line) {}",
+    ] {
+        assert!(!makes(text, "Line"), "{text}");
+    }
+}
+
+/// The compiler keeps other layers from making a link that takes changes. Inside this layer only
+/// this test does.
+#[test]
+fn only_the_simulator_takes_changes() {
+    let takes = places(|text| text.contains("ChangeTransport for "));
+    assert_eq!(takes, [Path::new("link/sim/mod.rs")]);
+    assert_eq!(
+        places(|text| text.contains("Sealed for ")),
+        [Path::new("link/mod.rs")]
+    );
+    let link = program(&source().join("link/mod.rs"));
+    let sealed: Vec<&str> = link.matches("Sealed for ").collect();
+    assert!(sealed.len() == 1 && link.contains("Sealed for crate::link::sim::Simulator {}"));
 }
