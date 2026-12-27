@@ -5,13 +5,13 @@
 //! anything is opened.
 
 use super::module_unit::ModuleUnit;
-use super::view::{self, Applied, Left, PlanView, Restored, SnapshotView};
+use super::view::{self, Applied, PlanView};
 use super::{
-    Approval, Change, Context, Disk, Failure, Outcome, Refusal, Rules, Vault, apply, apply_each,
-    plan, restore_plans, undo,
+    Change, Context, Disk, Failure, Outcome, Refusal, Rules, Vault, apply, plan, restore_plans,
+    undo,
 };
 use crate::car::Config;
-use crate::common::{Source, ZoneId, now, stamp};
+use crate::common::{ZoneId, now, stamp};
 use crate::knowledge;
 use crate::knowledge::definitions::zone_file;
 use crate::link::ChangeTransport;
@@ -80,9 +80,6 @@ impl Workshop {
             return Err(format!("nothing of module {} may be changed", module.name));
         }
         let link = (self.links)()?;
-        if link.source() != Source::Simulator {
-            return Err("settings can be changed in the simulator only".into());
-        }
         let mut unit = ModuleUnit::open(&config, link, module)?;
         let rules = Rules::of(&config.profile, module, unit.variant);
         let zones_dir = config.zones_dir.as_deref();
@@ -192,98 +189,13 @@ impl Workshop {
             undo(&mut bench.unit, bench.disk, &bench.rules, &context).map_err(text)
         })?;
         let view = self.keep_plan(&planned?, notes)?;
-        self.apply(&view.plan, approve)
-    }
-
-    /// Every snapshot, the originals first.
-    pub fn snapshots(&self) -> Result<Vec<SnapshotView>, String> {
-        let list = self.disk.snapshots().map_err(text)?;
-        Ok(list.into_iter().map(SnapshotView::new).collect())
-    }
-
-    /// Compares a unit with a snapshot, shows every difference, and puts back what a person approves,
-    /// zone by zone.
-    pub fn restore(
-        &mut self,
-        snapshot: &str,
-        show: &mut dyn FnMut(&Restored),
-        approve: Approve,
-    ) -> Result<Restored, String> {
-        let list = self.disk.snapshots().map_err(text)?;
-        let from = list.into_iter().find(|listed| listed.name == snapshot);
-        let from = from.ok_or_else(|| {
-            format!("there is no good snapshot named {snapshot}; restore without a name lists them")
-        })?;
-        let (worked, notes) = self.at_unit((&from.profile, &from.module), |bench| {
-            let context = bench.context()?;
-            let (unit, rules) = (&mut bench.unit, &bench.rules);
-            let found = restore_plans(unit, bench.disk, rules, &context, Some(snapshot));
-            let found = found.map_err(text)?;
-            let named = |plan: &Plan| format!("{}-{:04X}", plan.snapshot, plan.zone);
-            let left = found.not_planned.iter().map(|(zone, reason)| Left {
-                zone: format!("{zone:04X}"),
-                reason: reason.to_string(),
-            });
-            let views = found
-                .plans
-                .iter()
-                .map(|plan| PlanView::new(&named(plan), plan, vec![]));
-            let mut restored = Restored {
-                source: view::source(from.simulated),
-                snapshot: snapshot.to_owned(),
-                module: from.module.clone(),
-                plans: views.collect(),
-                not_planned: left.collect(),
-                applied: Vec::new(),
-                stopped: None,
-                notes: Vec::new(),
-            };
-            show(&restored);
-            let mut contexts = Vec::new();
-            for number in 1..=found.plans.len() {
-                contexts.push(bench.numbered(&context.snapshot_name, number)?);
-            }
-            let mut steps = restored.plans.iter().zip(contexts);
-            let results = apply_each(
-                &mut bench.unit,
-                bench.disk,
-                &bench.rules,
-                &found.plans,
-                &mut |_| {
-                    let (view, context) = steps.next()?;
-                    let typed = approve(view)?;
-                    let now = now().ok()?;
-                    Some(Approval {
-                        typed,
-                        context: Context { now, ..context },
-                    })
-                },
-            );
-            for (plan, result) in found.plans.iter().zip(&results) {
-                match result {
-                    Ok(outcome) => {
-                        let applied = Applied::new(&named(plan), plan, outcome);
-                        restored.applied.push(applied);
-                    }
-                    Err(failure) => restored.stopped = Some(failure.to_string()),
-                }
-            }
-            if restored.stopped.is_none() && restored.applied.len() < found.plans.len() {
-                restored.stopped = Some(match results.last() {
-                    Some(Ok(outcome)) if has_new_codes(outcome) => {
-                        "the last change brought a new fault code, so the rest was left".into()
-                    }
-                    _ => "the rest was left as it is".into(),
-                });
-            }
-            Ok::<_, String>((restored, found.plans, results))
-        })?;
-        let (mut restored, plans, results) = worked?;
-        restored.notes = notes;
-        for (plan, result) in plans.iter().zip(&results) {
-            restored.notes.extend(self.log("restore", plan, result));
+        match self.apply(&view.plan, approve) {
+            Ok(done) => Ok(Applied {
+                notes: [view.notes, done.notes].concat(),
+                ..done
+            }),
+            Err(reason) => Err(with_notes(reason, view.notes)),
         }
-        Ok(restored)
     }
 
     fn refuse_open(&self) -> Result<(), String> {
@@ -338,22 +250,6 @@ impl Bench<'_> {
             simulated: true,
         })
     }
-
-    /// The context of one of several steps that follow a snapshot.
-    fn numbered(&self, snapshot: &str, number: usize) -> Result<Context, String> {
-        let snapshot_name = self.disk.free_name(&format!("{snapshot}-step{number}"));
-        Ok(Context {
-            snapshot_name: snapshot_name.map_err(text)?,
-            ..self.context()?
-        })
-    }
-}
-
-fn has_new_codes(outcome: &Outcome) -> bool {
-    outcome
-        .new_faults
-        .as_ref()
-        .is_some_and(|codes| !codes.is_empty())
 }
 
 /// Leaves the unit as it was found and gives the reason, with what went wrong on the way out.
@@ -377,10 +273,10 @@ pub(super) fn finished(
             notes,
             ..Applied::new(name, plan, &outcome)
         }),
-        Err(failure) => {
-            let mut lines = vec![failure.to_string()];
-            lines.extend(notes);
-            Err(lines.join(" Note: "))
-        }
+        Err(failure) => Err(with_notes(failure.to_string(), notes)),
     }
+}
+
+fn with_notes(reason: String, notes: Vec<String>) -> String {
+    [vec![reason], notes].concat().join(" Note: ")
 }

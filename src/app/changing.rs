@@ -15,6 +15,14 @@ fn zone_id(text: &str) -> Result<ZoneId, String> {
     parse_zone_id(text).ok_or_else(|| "a zone id is four hex digits, like 2327".into())
 }
 
+/// A person at a terminal and an open store, for the commands that change something.
+fn with_person(start: Start) -> Result<(Person, Workshop), String> {
+    // A real adapter needs the explanation whoever asks.
+    start.config.target.takes_changes()?;
+    let person = Person::at_terminal()?;
+    Ok((person, workshop(start)?))
+}
+
 fn workshop(start: Start) -> Result<Workshop, String> {
     // Before anything else, so that nobody is asked for a store that will not be used.
     start.config.target.takes_changes()?;
@@ -72,32 +80,26 @@ fn approve(person: &Person) -> impl FnMut(&PlanView) -> Option<String> {
 }
 
 pub fn apply(start: Start, json: bool, plan: &str) -> Result<bool, String> {
-    let mut shop = workshop(start)?;
-    let person = Person::at_terminal()?;
+    let (person, mut shop) = with_person(start)?;
     let done = shop.apply(plan, &mut approve(&person))?;
     print(json, &done, change_text::applied)
 }
 
 pub fn undo(start: Start, json: bool) -> Result<bool, String> {
-    let mut shop = workshop(start)?;
-    let person = Person::at_terminal()?;
+    let (person, mut shop) = with_person(start)?;
     let done = shop.undo(&mut approve(&person))?;
     print(json, &done, change_text::applied)
 }
 
 /// Without a name: which snapshots there are.
 pub fn restore(start: Start, json: bool, snapshot: Option<&str>) -> Result<bool, String> {
-    let source = start.config.target.source();
-    let mut shop = workshop(start)?;
     let Some(snapshot) = snapshot else {
-        let snapshots = shop.snapshots()?;
-        return print(
-            json,
-            &Snapshots { source, snapshots },
-            change_text::snapshots,
-        );
+        let source = start.config.target.source();
+        let snapshots = workshop(start)?.snapshots()?;
+        let list = Snapshots { source, snapshots };
+        return print(json, &list, change_text::snapshots);
     };
-    let person = Person::at_terminal()?;
+    let (person, mut shop) = with_person(start)?;
     let mut show = |found: &_| person.tell(&change_text::differences(found));
     let done = shop.restore(snapshot, &mut show, &mut approve(&person))?;
     print(json, &done, change_text::restored)
@@ -107,8 +109,7 @@ pub fn recover(start: Start, json: bool, accept: &[String]) -> Result<bool, Stri
     let source = start.config.target.source();
     let accepted: Result<BTreeSet<ZoneId>, String> = accept.iter().map(|z| zone_id(z)).collect();
     let accepted = accepted?;
-    let mut shop = workshop(start)?;
-    let person = Person::at_terminal()?;
+    let (person, mut shop) = with_person(start)?;
     let mut settled = Settled {
         source,
         state: "nothing open",

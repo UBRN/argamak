@@ -7,13 +7,11 @@ use argamak::car::Config;
 use argamak::change::{Change, PlanView, Workshop};
 use argamak::common::Source;
 use argamak::link::sim::Simulator;
-use argamak::link::{ChangeLine, ChangeTransport, Line, Target, Transport};
+use argamak::link::{ChangeTransport, Target};
 use argamak::read;
 use common::{Log, psa, scratch, times};
 use std::collections::BTreeSet;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// Tells a simulated car how to misbehave.
 type Spoil = fn(&mut Simulator);
@@ -53,12 +51,9 @@ impl Garage {
         let seen = log.clone();
         let links = move || {
             let mut car = Simulator::with_memory(Some(memory.clone()))?.parked();
+            car.log_into(seen.clone());
             spoil(&mut car);
-            let link = Logged {
-                car,
-                log: seen.clone(),
-            };
-            Ok(Box::new(link) as Box<dyn ChangeTransport>)
+            Ok(Box::new(car) as Box<dyn ChangeTransport>)
         };
         let shop = Workshop::with_links(self.config(), &self.0, Box::new(links)).unwrap();
         (shop, log)
@@ -84,32 +79,6 @@ impl Garage {
 impl Drop for Garage {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Every line in one list, over all connections.
-struct Logged {
-    car: Simulator,
-    log: Log,
-}
-
-impl Transport for Logged {
-    fn send(&mut self, line: &Line) -> io::Result<()> {
-        self.log.lock().unwrap().push(line.text().to_owned());
-        self.car.send(line)
-    }
-    fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        self.car.receive(timeout)
-    }
-    fn source(&self) -> Source {
-        self.car.source()
-    }
-}
-
-impl ChangeTransport for Logged {
-    fn send_change(&mut self, line: &ChangeLine) -> io::Result<()> {
-        self.log.lock().unwrap().push(line.text().to_owned());
-        self.car.send_change(line)
     }
 }
 
@@ -481,43 +450,6 @@ fn a_real_adapter_is_refused_before_anything_is_touched() {
     }
 }
 
-/// A link that takes changes but says it is a car.
-struct Posing(Simulator);
-
-impl Transport for Posing {
-    fn send(&mut self, line: &Line) -> io::Result<()> {
-        self.0.send(line)
-    }
-    fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        self.0.receive(timeout)
-    }
-    fn source(&self) -> Source {
-        Source::Vehicle
-    }
-}
-
-impl ChangeTransport for Posing {
-    fn send_change(&mut self, line: &ChangeLine) -> io::Result<()> {
-        self.0.send_change(line)
-    }
-}
-
-#[test]
-fn a_link_to_a_vehicle_is_refused_whatever_it_can_do() {
-    let garage = Garage::new("posing");
-    let car = Simulator::new().parked();
-    let log = car.log();
-    let mut car = Some(car);
-    let links = move || Ok(Box::new(Posing(car.take().unwrap())) as Box<dyn ChangeTransport>);
-    let mut shop = Workshop::with_links(garage.config(), &garage.0, Box::new(links)).unwrap();
-    assert!(
-        shop.plan("bsi", &light("on"))
-            .unwrap_err()
-            .contains("simulator only")
-    );
-    assert!(log.lock().unwrap().is_empty());
-}
-
 fn all_text(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join("first").join(name)).unwrap()
 }
@@ -588,4 +520,16 @@ fn reading_shows_the_changed_car_and_its_engine_runs() {
         error.contains("simulated car") && error.contains("delete"),
         "{error}"
     );
+}
+
+#[test]
+fn a_damaged_copy_of_a_snapshot_is_reported_with_the_undo_that_used_the_other() {
+    let garage = Garage::new("one-copy");
+    let plan = garage.open().plan("bsi", &light("on")).unwrap();
+    let done = garage.open().apply(&plan.plan, &mut yes).unwrap();
+    let copy = garage.0.join(format!("first/{}.snapshot", done.snapshot));
+    std::fs::write(copy, "damaged").unwrap();
+    let back = garage.open().undo(&mut yes).unwrap();
+    let told = back.notes.iter().any(|note| note.contains("damaged"));
+    assert!(told, "{:?}", back.notes);
 }

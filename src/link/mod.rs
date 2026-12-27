@@ -58,9 +58,24 @@ pub trait Transport: Send {
     fn source(&self) -> Source;
 }
 
-/// A link that also takes changes.
-pub trait ChangeTransport: Transport {
+/// A link that also takes changes. Only the simulator is one, and nothing outside this file can make
+/// another:
+///
+/// ```compile_fail
+/// use argamak::link::{ChangeLine, ChangeTransport, serial::Serial};
+/// impl ChangeTransport for Serial {
+///     fn send_change(&mut self, _: &ChangeLine) -> std::io::Result<()> {
+///         Ok(())
+///     }
+/// }
+/// ```
+pub trait ChangeTransport: Transport + sealed::Sealed {
     fn send_change(&mut self, line: &ChangeLine) -> io::Result<()>;
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::sim::Simulator {}
 }
 
 /// Stops the build when a type is a [`ChangeTransport`]: the name `known` then has two meanings.

@@ -92,6 +92,11 @@ impl Simulator {
         self.faults.slow = Some((command.into(), delay));
     }
 
+    /// Writes the log into a list of the caller's, so that several connections share one.
+    pub fn log_into(&mut self, log: Arc<Mutex<Vec<String>>>) {
+        self.log = log;
+    }
+
     /// Everything that was written to the adapter.
     pub fn log(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.log)
