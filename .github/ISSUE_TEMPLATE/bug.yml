@@ -1,0 +1,45 @@
+name: Bug
+description: Something Argamak does wrongly, on the simulator or on a car.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If Argamak could change a car, send a request it should refuse, or show identity data it should hide,
+        do not open an issue. Follow [SECURITY.md](../blob/HEAD/SECURITY.md) instead.
+
+        **This issue is public.** No VIN, licence plate, serial number, name, or file path with your user name.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Command or MCP tool call, and its output
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target
+      options:
+        - simulator
+        - real car
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Argamak version and operating system
+    validations:
+      required: true

@@ -1,0 +1,95 @@
+# Try Argamak in two minutes, without a car
+
+Everything on this page runs against a simulator built into the program. You need no adapter and no car, and no
+command here opens a serial port or Bluetooth. All values are invented.
+
+Argamak has never been tried on a real car or adapter.
+
+## 1. Build it
+
+You need [Rust](https://rustup.rs), version 1.89 or newer. On Linux (not tried yet) you also need the D-Bus and
+udev development files; on Debian or Ubuntu:
+
+    sudo apt install pkg-config libdbus-1-dev libudev-dev
+
+Then, in the folder with the source:
+
+    cargo build --release
+
+The first build downloads the dependencies and can take a few minutes. The two minutes start after it.
+
+## 2. Ask the car how it is
+
+    ./target/release/argamak status
+
+    source: simulator
+    profile: generic-obd
+    adapter: ELM327 v1.5
+    control units: 7E8
+    voltage: 12.4 V
+    car: answers (ISO 15765-4 CAN, 11-bit, 500 kbit/s)
+
+`source: simulator` is on every result, so invented data cannot be mistaken for your car.
+
+## 3. Fault codes and live values
+
+    ./target/release/argamak dtc
+
+    source: simulator
+    stored: P0171
+    pending: no codes
+    permanent: no codes
+
+    ./target/release/argamak live rpm coolant_temp --samples 5
+
+    source: simulator
+    rpm [7E8]: mean 806.4 rpm (min 802, max 812, count 5)
+    coolant_temp [7E8]: mean 83 degC (min 83, max 83, count 5)
+
+`7E8` is the control unit that answered, here the engine.
+
+## 4. Look inside one module
+
+A profile describes a family of cars. This one reads the codes of the brake module of a PSA car:
+
+    ./target/release/argamak --profile psa-aee2010 dtc --module abs
+
+    source: simulator
+    profile: psa-aee2010, module: abs, status mask 09
+    C1234-56: active now, stored (status 09)
+    U0100-00: stored (status 08)
+
+And the settings of the multimedia unit, with the small invented definitions that come with the source:
+
+    ./target/release/argamak --profile psa-aee2010 --zones-dir tests/fixtures/zones zones ivi
+
+    source: simulator
+    profile: psa-aee2010, module: ivi, session: default
+    definitions: RCC.json, chosen by identification
+    A001 Menu colour [default]
+      raw: 01
+      Menu colour: Blue
+    A002 Phone mirroring [default]
+      raw: 00
+      Phone mirroring: false
+    F18C Unit serial [default]
+      hidden: may identify the car or a person (--show-identity shows it)
+
+Try `zones bsi` too. The simulated body computer refuses one zone and stays silent on another, so you can see how
+Argamak says that it does not know.
+
+## 5. Let an assistant read it
+
+Argamak is also an MCP server. Add it to your client, still on the simulator:
+
+    claude mcp add argamak -- "$PWD/target/release/argamak" mcp
+    codex mcp add argamak -- "$PWD/target/release/argamak" mcp
+
+Then ask: "What fault codes does the car have?" The answer should name the simulator. A client cannot switch the
+server to a real car, and cannot write anything.
+
+## Next
+
+- Which cars and commands there are: `./target/release/argamak profiles` and `--help`, or the [README](../README.md).
+- Before you plug an adapter into a car: [SAFETY.md](SAFETY.md).
+- To add a car: [KNOWLEDGE.md](KNOWLEDGE.md).

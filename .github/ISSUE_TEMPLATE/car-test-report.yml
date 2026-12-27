@@ -1,0 +1,60 @@
+name: Car test report
+description: What Argamak did on a real car. Failures are as useful as successes.
+title: "Test report: <make, model, year>"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nothing has been tried on a real car yet, so read [docs/SAFETY.md](../blob/HEAD/docs/SAFETY.md) before you connect.
+
+        **This issue is public.** Do not post a VIN, licence plate, serial number, your name, a location,
+        or a file path that contains your user name. Read every output before you paste it.
+  - type: input
+    id: car
+    attributes:
+      label: Car
+      description: Make, model, model year, engine or fuel type. No VIN, no plate.
+    validations:
+      required: true
+  - type: input
+    id: adapter
+    attributes:
+      label: Adapter and connection
+      description: Adapter model, USB, Bluetooth serial or Bluetooth LE, and any bridge cable.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer and Argamak version
+      description: Operating system, and the output of `argamak --version`.
+    validations:
+      required: true
+  - type: input
+    id: date
+    attributes:
+      label: Date of the test
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Commands and their output
+      description: For example `status`, `dtc`, and `live`, with the same --profile each time. Do not use --show-identity.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: compare
+    attributes:
+      label: What matched and what did not
+      description: Compare with the dashboard or another tool. Mention warning lights that came on.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before you send
+      options:
+        - label: I read the text above and removed everything that identifies me or this one car.
+          required: true
