@@ -12,6 +12,11 @@ impl Session<'_, dyn ChangeTransport> {
     /// Opens the extended session and answers the seed with the unit's coding key. One attempt: a
     /// unit counts wrong answers and locks itself.
     pub fn unlock(&mut self, coding_key: u16) -> Result<(), ElmError> {
+        let unlocked = self.answer_seed(coding_key);
+        self.or_abandon(unlocked)
+    }
+
+    fn answer_seed(&mut self, coding_key: u16) -> Result<(), ElmError> {
         self.ask(&Request::extended_session())?;
         self.extended = true;
         let reply = self.elm.change(self.rx, &ChangeRequest::seed())?;
@@ -25,6 +30,16 @@ impl Session<'_, dyn ChangeTransport> {
 
     /// Sends a new value, once.
     pub fn write(&mut self, value: &ChangeRequest) -> Result<(), ElmError> {
-        self.elm.change(self.rx, value).map(drop)
+        let written = self.elm.change(self.rx, value).map(drop);
+        self.or_abandon(written)
+    }
+
+    /// After anything but a clear answer nobody knows what the unit did. Then nothing more is sent
+    /// here, not even the request to leave the session: the unit leaves it by itself.
+    fn or_abandon(&mut self, answer: Result<(), ElmError>) -> Result<(), ElmError> {
+        if !matches!(answer, Ok(()) | Err(ElmError::Negative(_))) {
+            self.elm.abandon();
+        }
+        answer
     }
 }
