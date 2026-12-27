@@ -6,6 +6,7 @@ mod changing;
 mod codes;
 mod command;
 mod config;
+#[cfg(not(target_family = "wasm"))]
 mod cover;
 mod elm;
 mod error;
@@ -13,6 +14,7 @@ mod frames;
 mod guard;
 mod module;
 mod onboard;
+#[cfg(not(target_family = "wasm"))]
 mod recording;
 mod reply;
 mod seed_key;
@@ -29,6 +31,7 @@ pub use frames::{Replies, parse_reply};
 pub use guard::{FAULT_MASK, Refused, Request};
 pub use module::{Closed, ENGINE, Raw, Session, Unread};
 pub use onboard::{Readiness, TestResult, code_of_frame, info, readiness, test_results};
+#[cfg(not(target_family = "wasm"))]
 pub use recording::Recording;
 pub use reply::match_reply;
 pub use sensors::{SENSORS, Sensor, bitmap_has, sensor, value_of};

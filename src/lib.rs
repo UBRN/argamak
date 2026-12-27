@@ -4,7 +4,7 @@
 //! The layers point one way, and a test keeps them so:
 //!
 //! ```text
-//! app (command line, MCP) -> read, change -> car -> link
+//! app (command line, MCP, web page) -> read, change -> car -> link
 //! ```
 //!
 //! `knowledge` (what is known about cars) and `store` (what is kept on disk) are used from above and
@@ -36,11 +36,14 @@
     )
 )]
 
+// In a web page there is only reading: what changes something and what is kept on disk stay out.
 pub mod app;
 pub mod car;
+#[cfg(not(target_family = "wasm"))]
 pub mod change;
 pub mod common;
 pub mod knowledge;
 pub mod link;
 pub mod read;
+#[cfg(not(target_family = "wasm"))]
 pub mod store;

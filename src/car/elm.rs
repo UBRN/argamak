@@ -7,11 +7,11 @@ use super::error::{ElmError, failure_line};
 use super::frames::{self, Shape, frame, headerless, lines, pending_from, sender, unprefixed};
 use super::guard::Request;
 use super::reply::{BUSY, match_reply};
-use crate::common::Source;
+use crate::common::{Instant, Source, sleep};
 use crate::knowledge::CanId;
 use crate::link::{ChangeTransport, Transport};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long to wait for the prompt that ends a reply.
 #[derive(Clone, Copy)]
@@ -162,7 +162,7 @@ impl<T: Transport + ?Sized> Elm<T> {
             if self.lost.is_some() || !answers.values().any(is_busy) {
                 break;
             }
-            std::thread::sleep(pause);
+            sleep(pause);
             match self.ask(request) {
                 Ok(again) => take_over(&mut answers, again),
                 Err(e) if e.is_fatal() => return Err(e),

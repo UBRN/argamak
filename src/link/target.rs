@@ -2,7 +2,9 @@
 //! file and one more case here.
 
 use super::sim::Simulator;
-use super::{ChangeTransport, Transport, ble, serial::Serial};
+use super::{ChangeTransport, Transport};
+#[cfg(not(target_family = "wasm"))]
+use super::{ble, serial::Serial};
 use crate::common::Source;
 use std::path::PathBuf;
 
@@ -62,6 +64,7 @@ impl Target {
     pub fn open(&self) -> Result<Box<dyn Transport>, String> {
         match self {
             Target::Simulator { memory } => Ok(Box::new(Simulator::with_memory(memory.clone())?)),
+            #[cfg(not(target_family = "wasm"))]
             Target::Serial { path, speed } => match Serial::open(path, *speed) {
                 Ok(serial) => Ok(Box::new(serial)),
                 Err(e) => Err(format!(
@@ -69,7 +72,12 @@ impl Target {
                      using it?"
                 )),
             },
+            #[cfg(not(target_family = "wasm"))]
             Target::Ble { name } => Ok(Box::new(ble::open(name)?)),
+            #[cfg(target_family = "wasm")]
+            Target::Serial { .. } => Err("a web page has no serial port".into()),
+            #[cfg(target_family = "wasm")]
+            Target::Ble { name } => Ok(Box::new(super::web::Web::open(name)?)),
         }
     }
 

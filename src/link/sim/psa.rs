@@ -2,8 +2,9 @@
 //! with 2E, only in the extended session and only within five seconds after the right answer to a
 //! security seed. Three wrong answers lock the unit, as on a car.
 
+use crate::common::Instant;
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long the unit stays unlocked.
 const UNLOCKED: Duration = Duration::from_secs(5);

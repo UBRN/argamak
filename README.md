@@ -42,6 +42,7 @@ is not supported.
 | Planning, applying, undoing and restoring a setting | works, tested | not possible, by design |
 | USB and serial Bluetooth adapters | | tested on a pseudo-terminal only |
 | Bluetooth LE adapters | | tested with a stand-in for the radio only |
+| The web page | works, tested | tested with a stand-in for Bluetooth only |
 
 Built and tested on macOS (arm64). Linux builds in CI once the repository is public; until then it is untried.
 
@@ -98,6 +99,13 @@ car did not answer, because that is what it is there to say.
 On macOS the program that starts Argamak needs the Bluetooth permission for `--ble` (System Settings, Privacy &
 Security, Bluetooth). An application that does not ask for it can be ended by the system as soon as Bluetooth starts;
 use a serial port there.
+
+## In a browser
+
+The same core runs in a web page, on the phone itself: `./web/build.sh`, then serve the folder `web`. Chrome reaches a
+Bluetooth LE adapter from there; Safari gives pages no Bluetooth. The page shows status, fault codes and live values and
+sends nothing away. It has been tested with the simulator and a stand-in for Bluetooth only. How it works, and how it can
+come to an iPhone, is in [docs/WEB.md](docs/WEB.md).
 
 ## Changing settings (simulator only)
 

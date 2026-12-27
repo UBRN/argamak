@@ -163,6 +163,10 @@ pub(super) struct Opened<'a> {
     /// The zones to read.
     pub dids: Vec<ZoneId>,
     /// What was read to tell the variants apart.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "only a backup asks for it")
+    )]
     pub identified: Option<Raw>,
     pub limit: Limit,
 }

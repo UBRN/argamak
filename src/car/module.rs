@@ -7,10 +7,10 @@ use super::config::{Config, start};
 use super::elm::Elm;
 use super::error::ElmError;
 use super::guard::Request;
-use crate::common::{Source, ZoneId};
+use crate::common::{Instant, Source, ZoneId};
 use crate::knowledge::{CanId, Module};
 use crate::link::Transport;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Requests for the extended session on one connection: the first, and two
 /// more for a module that fell back to the default one.

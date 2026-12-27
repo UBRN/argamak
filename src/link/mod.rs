@@ -1,4 +1,4 @@
-//! The way to an adapter: a serial port, Bluetooth LE, or the simulator. A link carries lines of
+//! The way to an adapter: a serial port, Bluetooth LE, a web page, or the simulator. A link carries lines of
 //! text one way and bytes the other. What they mean is the business of the car layer.
 //!
 //! What may be sent is decided by types. Every link takes a [`Line`]. A [`ChangeLine`], which
@@ -7,11 +7,15 @@
 
 pub mod ble;
 mod line;
+#[cfg(not(target_family = "wasm"))]
 mod radio;
 mod reused;
+#[cfg(not(target_family = "wasm"))]
 pub mod serial;
 pub mod sim;
 mod target;
+#[cfg(target_family = "wasm")]
+pub mod web;
 
 pub use line::{ChangeLine, Line};
 pub use reused::Reused;
@@ -66,4 +70,8 @@ macro_rules! cannot_change_a_car {
 }
 
 // Opening this path is a decision about the design, not about this list.
-cannot_change_a_car!(serial::Serial, ble::Ble);
+cannot_change_a_car!(ble::Ble);
+#[cfg(not(target_family = "wasm"))]
+cannot_change_a_car!(serial::Serial);
+#[cfg(target_family = "wasm")]
+cannot_change_a_car!(web::Web);

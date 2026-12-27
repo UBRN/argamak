@@ -4,8 +4,8 @@ use super::command::{AtCommand, Command};
 use super::elm::{Elm, TIMEOUTS, connection};
 use super::error::{ElmError, failure_line};
 use super::frames::lines;
+use crate::common::Instant;
 use crate::link::Transport;
-use std::time::Instant;
 
 /// The name an adapter may be shown with. Everything else it says at reset,
 /// which could be anything, is dropped.

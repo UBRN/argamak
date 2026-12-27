@@ -6,13 +6,15 @@
 //! The service profiles and the adapter name rule are ported from Caruspex
 //! (MIT), see THIRD_PARTY.md.
 
+#[cfg(not(target_family = "wasm"))]
 use super::radio::Btle;
 use super::{Line, Transport};
 use crate::common::{Source, clean};
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::time::Duration;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Characteristic {
     /// The full 128-bit form, lower case.
     pub uuid: String,
@@ -21,7 +23,7 @@ pub struct Characteristic {
     pub write_without_response: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Service {
     pub uuid: String,
     pub characteristics: Vec<Characteristic>,
@@ -35,7 +37,7 @@ pub struct Found {
 }
 
 /// The two characteristics of an adapter.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Channel {
     pub service: String,
     pub notify: String,
@@ -210,14 +212,7 @@ impl Ble {
             ));
         }
         let services = radio.connect(&device.id)?;
-        let Some(channel) = known_channel(&services) else {
-            radio.disconnect();
-            return Err(format!(
-                "{name} does not offer a known OBD adapter service; nothing was written to it. It \
-                 offers: {}. Send this line with the name of the adapter, so that it can be added",
-                offered(&services)
-            ));
-        };
+        let channel = channel(name, &services).inspect_err(|_| radio.disconnect())?;
         // From here on, dropping the value disconnects.
         let mut ble = Ble { radio, channel };
         ble.radio.subscribe(&ble.channel).map_err(|e| {
@@ -237,7 +232,25 @@ impl Ble {
     }
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+/// The services of all known adapters. A browser shows a page no others.
+pub fn known_services() -> Vec<String> {
+    PROFILES.iter().map(|(service, ..)| full(service)).collect()
+}
+
+/// The way to talk to a connected device, when it is an adapter. Nothing was written to it before.
+pub fn channel(name: &str, services: &[Service]) -> Result<Channel, String> {
+    check_name(name)?;
+    known_channel(services).ok_or_else(|| {
+        format!(
+            "{name} does not offer a known OBD adapter service; nothing was written to it. It \
+             offers: {}. Send this line with the name of the adapter, so that it can be added",
+            offered(services)
+        )
+    })
+}
+
+/// Refuses a device whose name is not one of an adapter.
+pub fn check_name(name: &str) -> Result<(), String> {
     match is_adapter_name(name) {
         true => Ok(()),
         false => Err(format!(
@@ -268,6 +281,7 @@ impl Transport for Ble {
 }
 
 /// Connects to the adapter with this name.
+#[cfg(not(target_family = "wasm"))]
 pub fn open(name: &str) -> Result<Ble, String> {
     // Checked first: starting Bluetooth can ask the person for permission.
     check_name(name)?;
@@ -275,6 +289,7 @@ pub fn open(name: &str) -> Result<Ble, String> {
 }
 
 /// What is in range.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug, PartialEq, Eq)]
 pub struct InRange {
     /// The names that look like OBD adapters.
@@ -285,10 +300,12 @@ pub struct InRange {
 }
 
 /// Looks for adapters. Nothing is connected.
+#[cfg(not(target_family = "wasm"))]
 pub fn scan() -> Result<InRange, String> {
     Ok(sorted_out(Btle::new()?.scan()?))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn sorted_out(found: Vec<Found>) -> InRange {
     let names = found.into_iter().map(|device| device.name);
     let (mut adapters, others): (Vec<String>, Vec<String>) =

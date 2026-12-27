@@ -1,9 +1,15 @@
 //! Times in UTC, for files and names.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+/// Seconds since 1970.
+#[cfg(target_family = "wasm")]
+pub fn now() -> Result<u64, String> {
+    Ok(super::clock::now().as_secs())
+}
 
 /// Seconds since 1970.
+#[cfg(not(target_family = "wasm"))]
 pub fn now() -> Result<u64, String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let since = since.map_err(|_| "the system clock is before 1970; set it and try again")?;
     Ok(since.as_secs())

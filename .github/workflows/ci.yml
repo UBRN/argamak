@@ -35,6 +35,18 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
 
+  web:
+    name: the core in a web page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      # A warning here is a part that the page does not use and that was not left out.
+      - run: RUSTFLAGS="-D warnings" ./web/build.sh
+      - run: node --version && node --test --test-timeout=60000 "web/test/*.test.js"
+
   oldest-rust:
     name: builds with the oldest supported Rust
     runs-on: ubuntu-latest

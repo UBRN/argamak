@@ -16,7 +16,7 @@ mod memory;
 mod psa;
 
 use super::{ChangeLine, ChangeTransport, Line, Transport};
-use crate::common::Source;
+use crate::common::{Source, sleep};
 use adapter::Adapter;
 use car::Car;
 use std::collections::{HashMap, VecDeque};
@@ -151,7 +151,7 @@ impl Transport for Simulator {
     }
 
     fn receive(&mut self, _timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        std::thread::sleep(std::mem::take(&mut self.wait));
+        sleep(std::mem::take(&mut self.wait));
         // Nothing is ever on its way later, so an empty queue is a timeout.
         Ok(self.output.pop_front())
     }

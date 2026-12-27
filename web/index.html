@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <!-- What is read from a car cannot leave the page: it may load its own files and talk to nobody else. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+    <meta name="referrer" content="no-referrer">
+    <meta name="color-scheme" content="light dark">
+    <title>Argamak</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="page.css">
+    <script type="module" src="page.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Argamak</h1>
+        <p>Reads your car over Bluetooth. What it reads stays on this device.</p>
+      </header>
+
+      <section id="start" aria-label="Connection">
+        <div class="buttons">
+          <button id="connect" class="main" type="button">Connect adapter</button>
+          <button id="simulate" type="button">Try the simulator</button>
+        </div>
+        <p id="cannot" class="note" hidden></p>
+        <p class="note">
+          Never tried on a real car yet. Park, switch the ignition on and leave the engine off. Do not connect a Toyota
+          4Runner from 2003 or 2004.
+        </p>
+      </section>
+
+      <p id="problem" role="alert" hidden></p>
+
+      <div id="car" hidden>
+        <section aria-labelledby="status-title">
+          <div class="title">
+            <h2 id="status-title">Status</h2>
+            <button id="leave" type="button">Disconnect</button>
+          </div>
+          <dl id="status" aria-live="polite"></dl>
+        </section>
+        <section aria-labelledby="faults-title">
+          <div class="title">
+            <h2 id="faults-title">Fault codes</h2>
+            <button id="read-faults" type="button">Read</button>
+          </div>
+          <dl id="faults" aria-live="polite"></dl>
+        </section>
+        <section aria-labelledby="live-title">
+          <div class="title">
+            <h2 id="live-title">Live values</h2>
+            <button id="read-live" type="button" aria-pressed="false">Start</button>
+          </div>
+          <dl id="live"></dl>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

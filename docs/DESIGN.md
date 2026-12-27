@@ -3,7 +3,7 @@
 Argamak is a middle layer between a car and its clients (command line, MCP clients). One core knows how to talk to
 cars; every client uses the same core. Brand knowledge lives in data files, not in code.
 
-    client (CLI, MCP) -> core (session, UDS, guard) -> transport (simulator, serial ELM327) -> car
+    client (CLI, MCP, web page) -> core (session, UDS, guard) -> transport (simulator, serial, Bluetooth) -> car
                              ^ profile (TOML per car family)
 
 ## Rules that do not change without a new design decision
@@ -90,6 +90,9 @@ The MCP server takes its target from its start arguments. A client cannot switch
   that reads all modules.
 - **Bluetooth LE transport.** Explicit `--ble <name>`. Argamak writes only to a device whose name and services match a
   known OBD adapter profile. Scanning alone never connects.
+- **The web page** holds the core as WebAssembly and reads on the phone itself ([WEB.md](WEB.md)). It has questions for
+  status, fault codes and live values, and none that shows identity data or changes anything; what changes settings is not
+  even built into it. What it reads is sent nowhere.
 - **Volvo SPA modules** over 29-bit CAN: identification only, from a fixed list of data identifiers in the profile. Free
   reading of arbitrary identifiers is not offered there: a read has upset a driver-assistance module on a related car.
 
@@ -147,8 +150,8 @@ zone, full disk, damaged snapshot, low voltage, killed process.
 The project is meant to become a shared, tested body of knowledge about cars. Someone who knows a car but not Rust must be able
 to contribute, and someone who knows Rust must find their way in an hour.
 
-- **Layers point one way:** `app` (command line, MCP) -> `change` (plan, apply, undo) and `read` (faults, live values, zones)
-  -> `car` (requests, replies, sessions, guard) -> `link` (serial, Bluetooth LE, simulator). `store` (snapshots, journal) and
+- **Layers point one way:** `app` (command line, MCP, web page) -> `change` (plan, apply, undo) and `read` (faults, live values, zones)
+  -> `car` (requests, replies, sessions, guard) -> `link` (serial, Bluetooth LE, web page, simulator). `store` (snapshots, journal) and
   `knowledge` (profiles, definitions) are used from above and know nothing about links. No layer reaches upward.
 - **Knowledge is data.** `knowledge/<brand>/<family>.toml` holds modules, addresses, settings and features. Every entry has a source
   link, a licence-safe origin, an evidence level (`documented`, `reported`, `confirmed`) and, when confirmed, the car, year,
@@ -186,4 +189,5 @@ No GPL, AGPL, non-commercial or unlicensed code or data enters this repository. 
 
 ## Later, each its own decision
 
-Writing to a real car, DoIP, a full-screen terminal interface, other brands.
+Writing to a real car, DoIP, a full-screen terminal interface, other brands, publishing the web page, the app around it
+on an iPhone, and whether anything is ever counted about its use.

@@ -75,6 +75,9 @@ Before you send a change:
     cargo test --locked
     cargo deny check        # optional here, needs `cargo install cargo-deny`; CI runs it
 
+A change to `web/`, or to what the page uses of the core, also needs `./web/build.sh` and the tests in
+[docs/WEB.md](docs/WEB.md).
+
 You need Rust 1.89 or newer. On Debian or Ubuntu also `pkg-config`, `libdbus-1-dev` and `libudev-dev`.
 
 - A bug fix or a change of behaviour starts with a test that fails for that reason. Then make it pass.
