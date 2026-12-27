@@ -88,4 +88,40 @@ mod tests {
             }
         }
     }
+
+    /// The transform on the magnitude of `x`, so no signed division is involved.
+    fn reference(x: u16, (a, b, c): (i64, i64, i64)) -> u16 {
+        let magnitude = i64::from((x as i16).unsigned_abs());
+        let sign = if x >= 0x8000 { -1 } else { 1 };
+        let raw = sign * (magnitude % a * c - magnitude / a * b);
+        let result = if raw < 0 { raw + a * c + b } else { raw };
+        u16::try_from(result).unwrap()
+    }
+
+    fn reference_answer(seed: u32, key: u16) -> u32 {
+        let (one, two) = ((0xB2, 0x3F, 0xAA), (0xB1, 0x02, 0xAB));
+        let outer = (seed >> 24 << 8 | seed & 0xFF) as u16;
+        let high = reference(key, one) | reference(outer, two);
+        let low = reference((seed >> 8) as u16, one) | reference(high, two);
+        u32::from(high) << 16 | u32::from(low)
+    }
+
+    #[test]
+    fn answer_matches_a_reference_without_signed_division() {
+        assert_eq!(answer([0; 4], 0), [0; 4]);
+        for x in 0..=u16::MAX {
+            let wide = u32::from(x);
+            let cases = [
+                (0, x),
+                (wide << 8, 0),
+                (wide >> 8 << 24 | wide & 0xFF, 0),
+                (wide.wrapping_mul(0x9E37_79B1), x ^ 0xA5C3),
+            ];
+            for (seed, key) in cases {
+                let got = u32::from_be_bytes(answer(seed.to_be_bytes(), key));
+                assert_eq!(got, reference_answer(seed, key), "{seed:08X} {key:04X}");
+                assert_eq!(got & 0x8000_8000, 0, "{seed:08X} {key:04X}");
+            }
+        }
+    }
 }

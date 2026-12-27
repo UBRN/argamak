@@ -1,0 +1,104 @@
+//! What may be changed in one kind of unit, put together from what is known about it, and which
+//! zones are watched while that happens.
+
+use super::setting;
+use super::{Kind, Mark, Rules};
+use crate::common::ZoneId;
+use crate::knowledge::definitions::ZoneFile;
+use crate::knowledge::{
+    Field, Module, Never, Profile, SERIAL_NUMBER, VARIANT_IDENTIFIER, Variant, never_changed,
+};
+use std::collections::BTreeSet;
+
+/// For [`Rules::encode`].
+pub(super) fn encode(field: &Field, old: &[u8], choice: &str) -> Result<Vec<u8>, String> {
+    setting::encode(field, old, choice).map_err(|reason| reason.to_string())
+}
+
+/// For [`Rules::decode`].
+pub(super) fn decode(field: &Field, bytes: &[u8]) -> Result<String, String> {
+    match setting::decode(field, bytes) {
+        Ok(choice) => Ok(choice.name.clone()),
+        Err(reason) => Err(reason.to_string()),
+    }
+}
+
+impl Rules {
+    pub(super) fn of(profile: &Profile, module: &Module, variant: &Variant) -> Rules {
+        let never = never_changed().into_iter();
+        let never = never.filter(|never| never.is_for(&profile.id, &module.name));
+        let marks = variant.marks().into_iter().map(|mark| Mark {
+            answer: VARIANT_IDENTIFIER,
+            first: mark.first,
+            any_of: mark.any_of.to_vec(),
+        });
+        Rules {
+            kind: Kind {
+                profile: profile.id.clone(),
+                module: module.name.clone(),
+                variant: variant.name.clone(),
+                marks: marks.collect(),
+                serial: SERIAL_NUMBER,
+            },
+            fields: variant.settings.iter().map(|s| s.field()).collect(),
+            writable: variant.settings.iter().map(|s| s.zone).collect(),
+            denied: never.flat_map(|never: Never| never.zones()).collect(),
+            identity: module.identity.iter().copied().collect(),
+            volatile: module.live.iter().copied().collect(),
+            encode,
+            decode,
+        }
+    }
+
+    /// Every zone that is known of this unit, also those that are never changed: they are read
+    /// before and after, to see that nothing happened to them.
+    pub(super) fn known_zones(&self, definitions: Option<&ZoneFile>) -> Vec<ZoneId> {
+        let defined = definitions.into_iter().flat_map(|file| file.zones.keys());
+        let lists = [&self.writable, &self.denied, &self.identity, &self.volatile];
+        let all: BTreeSet<ZoneId> = lists
+            .into_iter()
+            .flatten()
+            .chain(defined)
+            .copied()
+            .collect();
+        all.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::car::LONGEST_ZONE;
+    use crate::knowledge;
+
+    /// Every setting that is offered can be set to each of its choices and back.
+    #[test]
+    fn every_known_setting_can_be_changed_and_changed_back() {
+        let mut settings = 0;
+        for profile in knowledge::all() {
+            for module in &profile.modules {
+                for variant in &module.variants {
+                    let rules = Rules::of(&profile, module, variant);
+                    assert!(
+                        rules.writable.is_disjoint(&rules.denied),
+                        "{}",
+                        variant.name
+                    );
+                    for field in &rules.fields {
+                        assert!(field.zone_length <= LONGEST_ZONE);
+                        settings += 1;
+                        for from in &field.choices {
+                            let old = vec![from.bits as u8 | !field.mask as u8];
+                            for to in field.choices.iter().filter(|to| *to != from) {
+                                let new = encode(field, &old, &to.name).unwrap();
+                                assert_eq!(decode(field, &new).as_ref(), Ok(&to.name));
+                                assert_eq!(encode(field, &new, &from.name), Ok(old.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(settings >= 11, "{settings}");
+    }
+}

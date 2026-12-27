@@ -27,6 +27,12 @@ pub fn from_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The two bytes of a fault code as workshops write them: "P0171".
+pub fn fault_code(high: u8, low: u8) -> String {
+    let letter = ['P', 'C', 'B', 'U'][usize::from(high >> 6)];
+    format!("{letter}{}{:X}{low:02X}", (high >> 4) & 0x3, high & 0xF)
+}
+
 /// Escapes characters that could forge or hide text on a terminal.
 pub fn clean(text: &str) -> String {
     let unsafe_char =

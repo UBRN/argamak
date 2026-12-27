@@ -122,6 +122,9 @@ impl Variant {
 /// The identifier that tells the variants apart.
 pub const VARIANT_IDENTIFIER: ZoneId = 0xF080;
 
+/// The identifier that tells two units of one kind apart (ISO 14229).
+pub const SERIAL_NUMBER: ZoneId = 0xF18C;
+
 impl Module {
     pub fn marks_identity(&self, zone: ZoneId) -> bool {
         self.identity.contains(&zone)

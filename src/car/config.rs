@@ -8,6 +8,7 @@ use crate::knowledge::Profile;
 use crate::link::{Target, Transport};
 use std::path::PathBuf;
 
+#[derive(Clone)]
 pub struct Config {
     pub target: Target,
     pub profile: Profile,

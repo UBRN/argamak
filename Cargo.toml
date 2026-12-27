@@ -3,7 +3,7 @@ name = "argamak"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.89"
-description = "Read-only middle layer between a car and its command line and MCP clients"
+description = "Middle layer between a car and its command line and MCP clients: reads cars, changes settings in its simulator only"
 license = "MIT"
 publish = false
 
@@ -15,6 +15,10 @@ rmcp = { version = "3.17", default-features = false, features = ["server", "tran
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = "4.10"
+sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 toml = "1"
+
+[dev-dependencies]
+tempfile = "3"

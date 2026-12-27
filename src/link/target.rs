@@ -54,14 +54,22 @@ impl Target {
         }
     }
 
-    /// Opens a link that takes changes. A real adapter is refused before anything is opened.
-    /// The simulated car is parked with its engine off, as a person would leave it for this.
+    /// Whether settings can be changed there, or why not. Nothing is opened.
+    pub fn takes_changes(&self) -> Result<(), String> {
+        self.changeable().map(drop)
+    }
+
+    /// Opens a link that takes changes. The simulated car is parked with its engine off, as a
+    /// person would leave a car for this.
     pub fn open_for_change(&self) -> Result<Box<dyn ChangeTransport>, String> {
+        let car = Simulator::with_memory(self.changeable()?.clone())?;
+        Ok(Box::new(car.parked()))
+    }
+
+    /// The memory of the simulated car. For a real one there is only an explanation.
+    fn changeable(&self) -> Result<&Option<PathBuf>, String> {
         match self {
-            Target::Simulator { memory } => {
-                let car = Simulator::with_memory(memory.clone())?;
-                Ok(Box::new(car.parked()))
-            }
+            Target::Simulator { memory } => Ok(memory),
             Target::Serial { .. } | Target::Ble { .. } => Err(format!(
                 "settings can be changed in the simulator only, not through {}. This version of \
                  argamak has no way to change a real car, and no option opens one. Nothing was \

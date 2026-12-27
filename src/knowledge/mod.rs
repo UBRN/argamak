@@ -15,7 +15,7 @@ mod written;
 pub use address::CanId;
 pub use evidence::{Confirmed, Evidence, Origin};
 pub use never::{Never, never_changed};
-pub use profile::{Module, Profile, VARIANT_IDENTIFIER, Variant, VariantMark};
+pub use profile::{Module, Profile, SERIAL_NUMBER, VARIANT_IDENTIFIER, Variant, VariantMark};
 pub use setting::{Choice, Field, Setting};
 
 // `FILES`: the path of every family file below `knowledge/`, and its text.

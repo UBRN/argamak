@@ -12,6 +12,7 @@
 
 pub mod app;
 pub mod car;
+pub mod change;
 pub mod common;
 pub mod knowledge;
 pub mod link;

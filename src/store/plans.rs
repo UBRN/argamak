@@ -1,0 +1,37 @@
+//! Plans that wait for a person. They are short lived, so one copy is enough, and they are private,
+//! because a plan names the unit it is for. What a plan says is checked again before it is applied.
+
+use super::snapshots::is_name;
+use super::{Plan, Store, StoreError, disk};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+
+const SUFFIX: &str = ".plan";
+
+impl Store {
+    fn plan_file(&self, name: &str) -> Result<(PathBuf, String), StoreError> {
+        match is_name(name) {
+            true => Ok((self.dirs[0].join("plans"), format!("{name}{SUFFIX}"))),
+            false => Err(StoreError::BadName),
+        }
+    }
+
+    pub fn save_plan(&mut self, name: &str, plan: &Plan) -> Result<(), StoreError> {
+        let (dir, file) = self.plan_file(name)?;
+        disk::directory(&dir)?;
+        let bytes = serde_json::to_vec(plan).map_err(|_| StoreError::Encode)?;
+        disk::write_new(&dir, &file, &bytes)
+    }
+
+    pub fn load_plan(&self, name: &str) -> Result<Plan, StoreError> {
+        let (dir, file) = self.plan_file(name)?;
+        let path = dir.join(file);
+        let bytes = fs::read(&path).map_err(|error| match error.kind() {
+            ErrorKind::NotFound => StoreError::NoPlan(name.into()),
+            _ => disk::failed("read", &path)(error),
+        })?;
+        // The parser's message is dropped on purpose: it can quote identity data.
+        serde_json::from_slice(&bytes).map_err(|_| StoreError::DamagedPlan(name.into()))
+    }
+}

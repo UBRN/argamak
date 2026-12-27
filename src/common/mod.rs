@@ -7,5 +7,5 @@ mod time;
 
 pub use files::{MAX_FILE_BYTES, read_bounded};
 pub use source::Source;
-pub use text::{ZoneId, clean, from_hex, hex, parse_zone_id};
+pub use text::{ZoneId, clean, fault_code, from_hex, hex, parse_zone_id};
 pub use time::{now, stamp, utc};

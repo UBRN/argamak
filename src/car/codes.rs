@@ -1,12 +1,8 @@
 //! Fault codes: the standard lists of services 03, 07 and 0A, and the list of one module.
 
 use super::error::ElmError;
+use crate::common::fault_code;
 use serde::Serialize;
-
-fn code_text(high: u8, low: u8) -> String {
-    let letter = ['P', 'C', 'B', 'U'][usize::from(high >> 6)];
-    format!("{letter}{}{:X}{low:02X}", (high >> 4) & 0x3, high & 0xF)
-}
 
 /// Fault codes from one positive reply to service 03, 07 or 0A on CAN: the
 /// service, a count, and exactly that many two-byte codes.
@@ -26,7 +22,7 @@ pub fn decode_codes(message: &[u8]) -> Result<Vec<String>, ElmError> {
         .map(|&[high, low]| match (high, low) {
             // A counted code cannot be empty.
             (0, 0) => Err(ElmError::Garbled),
-            _ => Ok(code_text(high, low)),
+            _ => Ok(fault_code(high, low)),
         })
         .collect()
 }
@@ -34,6 +30,9 @@ pub fn decode_codes(message: &[u8]) -> Result<Vec<String>, ElmError> {
 /// A fault code of one module, with the status bits that were asked for.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ModuleCode {
+    /// The code and its failure type as the module sends them.
+    #[serde(skip)]
+    pub bytes: [u8; 3],
     /// The code with its failure type, such as "B1003-55".
     pub code: String,
     /// The whole status byte, two hex digits.
@@ -59,7 +58,8 @@ pub fn decode_module_codes(message: &[u8]) -> Result<(u8, Vec<ModuleCode>), ElmE
         .map(|&[high, middle, kind, status]| match (high, middle, kind) {
             (0, 0, 0) => Err(ElmError::Garbled),
             _ => Ok(ModuleCode {
-                code: format!("{}-{kind:02X}", code_text(high, middle)),
+                bytes: [high, middle, kind],
+                code: format!("{}-{kind:02X}", fault_code(high, middle)),
                 status: format!("{status:02X}"),
                 active: status & 0x01 != 0,
                 stored: status & 0x08 != 0,
