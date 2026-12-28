@@ -1,16 +1,218 @@
-# BMW F and G series: standard OBD-II only.
+# BMW F and G series.
 #
 # Single control units are asked on CAN identifier 6F1 with the unit's address as the first data
-# byte. Argamak cannot send that yet, so no module is listed:
+# byte, and answer on 600 plus the address with F1 as the first byte:
 # https://github.com/openbimmer/openbimmer/blob/074b277a37027fb8ca3a3d2766a63df59573b741/docs/bmw-control-units.md?plain=1#L13-L17
 # Why a locked car is not asked:
 # https://github.com/Iternio-Planning-AB/abrp-obd/blob/cf63ab14e24c2248b3cfb0bd8fb637079742022c/README.md?plain=1#L30-L33
 # https://dauntlessdevices.com/obd-device-triggering-alarm-on-bmw-and-mini-cooper/
+#
+# Every unit here was seen answering on real cars in two projects that have nothing to do with each
+# other: network captures of an F10 and of an F21, both made over Ethernet, and, where only one of
+# the two shows a unit, an answer recorded in OBDb. The driver assistance camera is left out
+# altogether.
+#
+# The identifiers: F101 (software and hardware list, with the date and the mileage of the last
+# programming), F150, F18C (serial number) and F190 (VIN). Over Ethernet F101, F150 and F18C were seen
+# answered by every unit they are asked of, except that the gearbox was only seen to answer F150.
 
 id = "bmw-fg"
 name = "BMW F and G series"
 status = "unverified"
 # The head unit that `argamak headunit check` looks at (docs/CARPLAY.md). BMW and MINI only.
 carplay_unit = "HU_ENTRYNAV2"
-notes = "Standard OBD-II only: fault codes and live values from the emission related modules. Single control units need an addressing that argamak does not have yet. Do not ask a locked car: an armed alarm can go off."
+notes = "The units were seen answering in public recordings made over Ethernet or in other tools, not through an ELM327 by this project, and none of this was tried on a car by this project. Fault lists over an ELM327 were not seen: that the units give one this way is assumed from the diagnostic standard. That the gearbox gives its software list and serial number is assumed too. Do not ask a locked car: an armed alarm can go off."
+serial_note = "Control units are asked through the gateway on OBD pins 6/14. Do not ask a locked car: an armed alarm can go off."
 obd_note = "Check that the ignition is on and the adapter is seated. Do not ask a locked car: an armed alarm can go off."
+
+[[modules]]
+name = "engine"
+label = "Engine control"
+tx = "6F1"
+rx = "612"
+address = "12"
+pins = "6/14"
+safety = false
+identify = ["F101", "F150", "F18C"]
+identity = ["F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+]
+
+[[modules]]
+name = "gearbox"
+label = "Transmission control"
+tx = "6F1"
+rx = "618"
+address = "18"
+pins = "6/14"
+safety = false
+identify = ["F101", "F150", "F18C"]
+identity = ["F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/OBDb/BMW-3-Series/blob/00abcf644caf888fa4158de59b47240b6dd7466b/tests/test_cases/2026/commands/6F1.618.22DA2A%7Ce=18,fc=1,f=2012-.yaml#L7",
+]
+
+[[modules]]
+name = "gateway"
+label = "Gateway"
+tx = "6F1"
+rx = "610"
+address = "10"
+pins = "6/14"
+safety = false
+identify = ["F101", "F150", "F18C"]
+identity = ["F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+]
+
+[[modules]]
+name = "body"
+label = "Body computer (BDC or FEM)"
+tx = "6F1"
+rx = "640"
+address = "40"
+pins = "6/14"
+safety = false
+identify = ["F101", "F150", "F18C"]
+identity = ["F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+]
+
+[[modules]]
+name = "cluster"
+label = "Instrument cluster"
+tx = "6F1"
+rx = "660"
+address = "60"
+pins = "6/14"
+safety = false
+identify = ["F101", "F150", "F18C"]
+identity = ["F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+]
+
+[[modules]]
+name = "head_unit"
+label = "Head unit"
+tx = "6F1"
+rx = "663"
+address = "63"
+pins = "6/14"
+safety = false
+identify = ["F101", "F150", "F18C"]
+identity = ["F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+]
+
+[[modules]]
+name = "climate"
+label = "Climate control"
+tx = "6F1"
+rx = "678"
+address = "78"
+pins = "6/14"
+safety = false
+identify = ["F101", "F150", "F18C"]
+identity = ["F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+]
+
+[[modules]]
+name = "roof"
+label = "Roof function centre"
+tx = "6F1"
+rx = "656"
+address = "56"
+pins = "6/14"
+safety = false
+identify = ["F101", "F150", "F18C"]
+identity = ["F18C", "F190"]
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+]
+
+[[modules]]
+name = "dsc"
+label = "Brakes and stability (DSC)"
+tx = "6F1"
+rx = "629"
+address = "29"
+pins = "6/14"
+safety = true
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+]
+
+[[modules]]
+name = "eps"
+label = "Power steering (EPS)"
+tx = "6F1"
+rx = "630"
+address = "30"
+pins = "6/14"
+safety = true
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+    "https://github.com/OBDb/BMW-3-Series/blob/00abcf644caf888fa4158de59b47240b6dd7466b/tests/test_cases/2023/commands/6F1.630.22DB99%7Ce=30,fc=1,f=2011-.yaml#L5",
+]
+
+[[modules]]
+name = "airbag"
+label = "Airbag"
+tx = "6F1"
+rx = "601"
+address = "01"
+pins = "6/14"
+safety = true
+codes = true
+evidence = "reported"
+origin = "fact"
+sources = [
+    "https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums/blob/c18456e51f93bc27e1e6d213b5e5cc081f070038/network%20dumps/9%20interface%20capture%20ISTA%20handshake%20and%20sensor%20monitor.pcapng",
+    "https://github.com/z7k7jnj29h-png/bmw-enet-service/blob/c7d5638bfae944e1ff7acb4ee748b76d50923f9b/research/captures/01_connect.pcapng",
+]

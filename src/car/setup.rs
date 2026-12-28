@@ -51,6 +51,7 @@ impl<T: Transport + ?Sized> Elm<T> {
     pub fn start_in(transport: Box<T>, memory: &Memory) -> Result<(Elm<T>, String), ElmError> {
         let mut elm = Elm::new(transport, TIMEOUTS);
         elm.memory = memory.clone();
+        elm.shape.known = memory.addressed();
         elm.set_up()
     }
 

@@ -2,8 +2,9 @@
 //! frame: the sender's identifier and up to eight bytes. Long replies are put together here, for
 //! each sender apart.
 
+use super::command::digits;
 use super::error::{ElmError, failure_line};
-use super::remains::{PENDING, refusals};
+use super::remains::{PENDING, hex, refusals};
 use super::reply::{FILLER, is_filler};
 use crate::knowledge::CanId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Shape {
     /// 29-bit identifiers were selected.
     pub extended: bool,
+    /// The unit that is asked has an address byte.
+    pub addressed: bool,
+    /// Units with an address byte that the command has asked. What they send late may come at any time.
+    pub known: BTreeSet<CanId>,
     /// What each unit was seen to fill each kind of frame with, up to eight bytes.
     filled: BTreeSet<(CanId, End, u8)>,
 }
@@ -40,7 +45,26 @@ pub(super) enum Doubt {
     Uneven,
 }
 
+/// What a frame can carry.
+const FRAME: usize = 8;
+
+/// The address of a tester. A unit that is asked by an address byte puts it in front of every frame.
+const TESTER: &[u8] = &[0xF1];
+
 impl Shape {
+    /// What stands in each frame of a unit before its message begins. It is the unit that puts it there, so it
+    /// does not matter whether the adapter still uses the address itself.
+    pub fn front(&self, from: Option<CanId>) -> &'static [u8] {
+        let known = match from {
+            Some(id) => self.known.contains(&id),
+            None => !self.known.is_empty(),
+        };
+        match known || self.addressed && !from.is_some_and(CanId::is_obd_answer) {
+            true => TESTER,
+            false => &[],
+        }
+    }
+
     /// What to think of a frame without filler that ends in this byte.
     fn unfilled(&self, id: CanId, end: End, last: u8) -> Option<Doubt> {
         let alike = |filler: u8| filler & 0x0F == last & 0x0F;
@@ -120,13 +144,25 @@ pub(super) fn from_car(line: &str, extended: bool) -> bool {
 
 /// A line of an answer with headers off: the bytes of a reply to `service` with
 /// no identifier before them, or a numbered part of a long one ("0: 49 02 01").
-pub(super) fn headerless(line: &str, service: u8) -> bool {
+pub(super) fn headerless(line: &str, service: u8, shape: &Shape) -> bool {
     let line = unprefixed(line);
     // A lost space joins two bytes.
     let is_bytes =
         |word: &str| word.len().is_multiple_of(2) && word.bytes().all(|b| b.is_ascii_hexdigit());
-    let first = line.get(..2).and_then(byte);
-    let answers = first.is_some_and(|b| b == service.wrapping_add(0x40) || b == 0x7F);
+    let answers = |line: &str| {
+        let first = line.get(..2).and_then(byte);
+        first.is_some_and(|b| b == service.wrapping_add(0x40) || b == 0x7F)
+    };
+    // Behind an address byte, and behind that and a length of one byte or two.
+    let front = digits(shape.front(None));
+    let hex = hex(line);
+    let own = hex.strip_prefix(&front).filter(|_| !front.is_empty());
+    let own = own.and_then(|own| match own.as_bytes().first() {
+        Some(b'0') => own.get(2..),
+        Some(b'1') => own.get(4..),
+        _ => Some(own),
+    });
+    let answers = answers(line) || own.is_some_and(answers);
     line.starts_with("0:") || answers && line.split_ascii_whitespace().all(is_bytes)
 }
 
@@ -136,15 +172,21 @@ pub(super) fn byte(token: &str) -> Option<u8> {
     u8::from_str_radix(token, 16).ok().filter(|_| digits)
 }
 
-/// One line with headers on: "7E8 06 41 00 BE 3F A8 13 00".
-pub(super) fn frame(line: &str, extended: bool) -> Result<(CanId, Vec<u8>), ElmError> {
-    let (id, tokens) = split_id(line, extended);
+/// One line with headers on: "7E8 06 41 00 BE 3F A8 13 00". Gives the bytes behind what stands in front of the
+/// message.
+pub(super) fn frame(line: &str, shape: &Shape) -> Result<(CanId, Vec<u8>), ElmError> {
+    let (id, tokens) = split_id(line, shape.extended);
     let bytes: Option<Vec<u8>> = tokens.map(byte).collect();
     let bytes = bytes.ok_or(ElmError::Garbled)?;
-    match id {
-        Some(id) if (1..=8).contains(&bytes.len()) => Ok((id, bytes)),
-        _ => Err(ElmError::Garbled),
-    }
+    let id = id.filter(|_| (1..=FRAME).contains(&bytes.len()));
+    let id = id.ok_or(ElmError::Garbled)?;
+    let own = bytes.strip_prefix(shape.front(Some(id)));
+    Ok((id, own.ok_or(ElmError::Unaddressed)?.to_vec()))
+}
+
+/// How many bytes a full frame has behind `front`.
+pub(super) fn room_behind(front: &[u8]) -> usize {
+    FRAME.saturating_sub(front.len())
 }
 
 /// How long a message is, as its first frame says.
@@ -167,39 +209,41 @@ struct Sender {
     damaged: Option<ElmError>,
 }
 
-/// Whether a frame of `length` bytes, of which `used` carry the message, can be whole.
-fn whole(length: usize, used: usize) -> bool {
-    length == 8 || length == used
+/// Whether a frame of `length` bytes, of which `used` carry the message, can be whole. A full one has `full`.
+fn whole(length: usize, used: usize, full: usize) -> bool {
+    length == full || length == used
 }
 
 /// Where a message ended, when it left room in its frame, and what stands in that room.
 type Room = (End, Vec<u8>);
 
 impl Sender {
-    /// Takes one frame.
-    fn add(&mut self, frame: &[u8]) -> Result<Option<Room>, ElmError> {
+    /// Takes one frame. A full one of this unit has `full` bytes: 8, or 7 behind an address byte.
+    fn add(&mut self, frame: &[u8], full: usize) -> Result<Option<Room>, ElmError> {
+        // Without the byte that says what kind of frame it is.
+        let most = full.saturating_sub(1);
         let (&first, rest) = frame.split_first().ok_or(ElmError::Garbled)?;
         let low = usize::from(first & 0x0F);
         match first >> 4 {
             // A whole message in one frame: at most 7 bytes, then padding.
             0 if self.long.is_none() => {
-                if !(1..=7).contains(&low) {
+                if !(1..=most).contains(&low) {
                     return Err(ElmError::Garbled);
                 }
                 let parts = rest.split_at_checked(low);
-                let parts = parts.filter(|_| whole(frame.len(), 1 + low));
+                let parts = parts.filter(|_| whole(frame.len(), 1 + low, full));
                 let (data, room) = parts.ok_or(ElmError::Truncated)?;
                 self.messages.push(data.to_vec());
-                return Ok((low < 7).then(|| (End::Single, room.to_vec())));
+                return Ok((low < most).then(|| (End::Single, room.to_vec())));
             }
             // The first frame of a long message holds its length and 6 bytes.
             1 if self.long.is_none() => {
                 let (&second, data) = rest.split_first().ok_or(ElmError::Truncated)?;
                 let length = long_length(first, second);
-                if length < 8 {
+                if length < full {
                     return Err(ElmError::Garbled);
                 }
-                if data.len() != 6 {
+                if frame.len() != full {
                     return Err(ElmError::Truncated);
                 }
                 self.long = Some(Long {
@@ -211,18 +255,18 @@ impl Sender {
             // A following frame: numbered, 7 bytes unless it is the last.
             2 => {
                 let long = self.long.as_mut().ok_or(ElmError::Truncated)?;
-                let wanted = long.length.saturating_sub(long.data.len()).min(7);
+                let wanted = long.length.saturating_sub(long.data.len()).min(most);
                 let used = wanted.saturating_add(1);
                 let in_order = low == usize::from(long.next);
                 let parts = rest.split_at_checked(wanted);
-                let parts = parts.filter(|_| in_order && whole(frame.len(), used));
+                let parts = parts.filter(|_| in_order && whole(frame.len(), used, full));
                 let (data, room) = parts.ok_or(ElmError::Truncated)?;
                 long.data.extend(data);
                 long.next = long.next.wrapping_add(1) % 16;
                 if long.data.len() == long.length {
                     self.messages.extend(self.long.take().map(|done| done.data));
                 }
-                return Ok((wanted < 7).then(|| (End::Last, room.to_vec())));
+                return Ok((wanted < most).then(|| (End::Last, room.to_vec())));
             }
             0 | 1 => return Err(ElmError::Truncated),
             _ => return Err(ElmError::Garbled),
@@ -271,7 +315,6 @@ pub fn parse_reply(text: &str, extended: bool) -> Result<Replies, ElmError> {
 
 /// The same for a connection that remembers how its units fill their frames.
 pub(super) fn parse(text: &str, shape: &mut Shape) -> Parsed {
-    let extended = shape.extended;
     let mut senders: BTreeMap<CanId, Sender> = BTreeMap::new();
     let mut doubts = BTreeMap::new();
     let mut failure = None;
@@ -288,10 +331,12 @@ pub(super) fn parse(text: &str, shape: &mut Shape) -> Parsed {
             failure.get_or_insert(error);
             continue;
         }
-        let (id, bytes) = match frame(line, extended) {
+        let (id, bytes) = match frame(line, shape) {
             Ok(frame) => frame,
             Err(error) => {
-                failure = Some(error);
+                // A line that is only damaged does not take back that one came without the address.
+                let unaddressed = failure.take_if(|first| *first == ElmError::Unaddressed);
+                failure = unaddressed.or(Some(error));
                 continue;
             }
         };
@@ -299,7 +344,8 @@ pub(super) fn parse(text: &str, shape: &mut Shape) -> Parsed {
         if sender.damaged.is_some() {
             continue;
         }
-        let (end, room) = match sender.add(&bytes) {
+        let full = room_behind(shape.front(Some(id)));
+        let (end, room) = match sender.add(&bytes, full) {
             Ok(Some(room)) => room,
             Ok(None) => continue,
             Err(e) => {
@@ -314,7 +360,7 @@ pub(super) fn parse(text: &str, shape: &mut Shape) -> Parsed {
                 None
             }
             // Two lines that ran together. What stands before "please wait" does not settle it.
-            Some(_) if !refusals(line, extended, PENDING).is_empty() => {
+            Some(_) if !refusals(line, shape, PENDING).is_empty() => {
                 sender.damaged = Some(ElmError::Truncated);
                 continue;
             }
@@ -329,7 +375,7 @@ pub(super) fn parse(text: &str, shape: &mut Shape) -> Parsed {
         .into_iter()
         .map(|(id, sender)| (id, sender.finish()))
         .collect();
-    let waiting = refusals(text, extended, PENDING);
+    let waiting = refusals(text, shape, PENDING);
     let failure = match failure {
         // "Please wait" followed by silence is not the same as silence, and neither is an answer.
         Some(ElmError::NoData) if !waiting.is_empty() => Some(ElmError::Pending),
@@ -387,7 +433,13 @@ mod tests {
         ] {
             assert_eq!(parse_reply(text, true), Err(ElmError::Garbled), "{text:?}");
         }
-        let waiting = |extended| refusals("1F 40 2E 80 03 7F 22 78", extended, PENDING);
+        let waiting = |extended| {
+            let shape = Shape {
+                extended,
+                ..Shape::default()
+            };
+            refusals("1F 40 2E 80 03 7F 22 78", &shape, PENDING)
+        };
         assert_eq!(waiting(true), [Some(id)].into());
         assert!(!waiting(false).contains(&Some(id)));
     }
@@ -473,6 +525,65 @@ mod tests {
         for (text, error) in cases {
             assert_eq!(parse_reply(text, false), Err(error), "{text:?}");
         }
+    }
+
+    /// With an address byte the tester's F1 stands in front of every frame and is no part of the
+    /// message, so each frame holds one byte less.
+    #[test]
+    fn behind_an_address_every_frame_holds_one_byte_less() {
+        let shape = Shape {
+            addressed: true,
+            ..Shape::default()
+        };
+        let read = |text: &str| {
+            let mut parsed = parse(text, &mut shape.clone());
+            let reply = parsed.replies.remove(&CanId::standard(0x612));
+            match parsed.failure {
+                Some(error) => Err(error),
+                None => reply.unwrap_or(Err(ElmError::NoData)),
+            }
+        };
+        let six = vec![vec![0x62, 1, 2, 3, 4, 5]];
+        assert_eq!(read("612 F1 06 62 01 02 03 04 05\r"), Ok(six));
+        assert_eq!(read("612 F1 02 50 03\r"), Ok(vec![vec![0x50, 0x03]]));
+        let long = vec![vec![0x62, 1, 2, 3, 4, 5, 6]];
+        assert_eq!(
+            read("612 F1 10 07 62 01 02 03 04\r612 F1 21 05 06\r"),
+            Ok(long)
+        );
+        let mut text = String::from("612 F1 10 6E 00 00 00 00 00\r");
+        for i in 1..=18 {
+            text.push_str(&format!("612 F1 2{:X} 01 01 01 01 01 01\r", i % 16));
+        }
+        assert_eq!(read(&text).unwrap()[0].len(), 110);
+        for (text, error) in [
+            ("612 F1\r", ElmError::Garbled),
+            ("612 F1 07 62 01 02 03 04 05\r", ElmError::Garbled),
+            ("612 F1 10 06 62 01 02 03 04\r", ElmError::Garbled),
+            ("612 F1 10 0A 62 01 02 03\r", ElmError::Truncated),
+            ("612 F1 21 05 06 00 00 00 00\r", ElmError::Truncated),
+            // nine bytes, which no frame has
+            ("612 F1 06 62 01 02 03 04 05 06\r", ElmError::Garbled),
+            ("612 02 50 03\r", ElmError::Unaddressed),
+            ("612 06 62 01 02 03 04 05 00\r", ElmError::Unaddressed),
+            // The other frames do not hide it, and nor does damage.
+            ("612 F1 02 50 03\r612 02 50 03\r", ElmError::Unaddressed),
+            ("612 02 50 03\r612 F1 02 5\r", ElmError::Unaddressed),
+        ] {
+            assert_eq!(read(text), Err(error), "{text:?}");
+        }
+        // The engine unit answers a standard question in between without it.
+        let mut both = shape.clone();
+        let replies = parse("7E8 04 41 0C 1A F8 00 00 00\r", &mut both).replies;
+        let engine = &replies[&CanId::standard(0x7E8)];
+        assert_eq!(*engine, Ok(vec![vec![0x41, 0x0C, 0x1A, 0xF8]]));
+
+        let unit = Some(CanId::standard(0x612));
+        let waiting = |text| refusals(text, &shape, PENDING);
+        assert_eq!(waiting("612 F1 03 7F 22 78 00 00 00"), [unit].into());
+        assert_eq!(waiting("612F1037F2278"), [unit].into());
+        let data = "612 F1 10 08 62 F1 50 11 7F\r612 F1 21 78 22 78 00 00 00";
+        assert_eq!(waiting(data), [].into());
     }
 
     #[test]

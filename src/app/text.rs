@@ -33,7 +33,16 @@ pub fn profiles(p: &Profiles) -> (String, bool) {
 
 fn modules(out: &mut String, modules: &[Module]) {
     for m in modules {
-        say!(out, "  module {}: {}, {}/{}", m.name, m.label, m.tx, m.rx);
+        let address = m.address.map(|byte| format!(", address byte {byte:02X}"));
+        say!(
+            out,
+            "  module {}: {}, {}/{}{}",
+            m.name,
+            m.label,
+            m.tx,
+            m.rx,
+            address.unwrap_or_default()
+        );
         for kind in m.variants.iter().filter(|kind| !kind.settings.is_empty()) {
             let name = &kind.name;
             say!(out, "    settings of the kind {name}, simulator only:");

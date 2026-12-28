@@ -308,7 +308,7 @@ impl<T: Transport + ?Sized> Elm<T> {
             self.question.sends = self.question.sends.saturating_add(1);
         }
         let text = self.exchange(&Command::Car(request), self.timeouts.car)?;
-        self.question.busy = !refusals(&text, self.shape.extended, BUSY).is_empty();
+        self.question.busy = !refusals(&text, &self.shape, BUSY).is_empty();
         if self.question.busy {
             // A later try can cover it, and in a recording the bytes that say so may be hidden.
             self.transport.remark("a control unit was busy");

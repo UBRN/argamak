@@ -46,6 +46,8 @@ pub struct Closed {
     pub cleanup: Option<String>,
     /// Why nothing at all came from it.
     pub silent: Option<String>,
+    /// What the adapter or the connection reported behind the last answer. It may be about any of them.
+    pub ended: Option<String>,
     pub notes: Vec<String>,
     /// What the whole command heard by then that was not taken as an answer.
     pub strays: Vec<Stray>,
@@ -57,10 +59,16 @@ impl Closed {
         session_word(self.extended)
     }
 
-    /// A reason for reading nothing, with what went wrong on the way out.
+    /// What went wrong on the way out.
+    pub fn doubt(&self) -> Option<String> {
+        let all = [&self.ended, &self.cleanup].into_iter().flatten();
+        all.cloned().reduce(|one, other| format!("{one}; {other}"))
+    }
+
+    /// A reason for reading nothing, with that.
     pub fn after(&self, reason: String) -> String {
-        match &self.cleanup {
-            Some(cleanup) => format!("{reason}; {cleanup}"),
+        match self.doubt() {
+            Some(doubt) => format!("{reason}; {doubt}"),
             None => reason,
         }
     }
@@ -89,6 +97,28 @@ impl From<ElmError> for Unread {
     }
 }
 
+/// Whoever talks to the adapter next may send to a unit without meaning to.
+const ADDRESS_LEFT: &str = "the adapter may still use the unit's address";
+
+/// Why the adapter could not be set up for a module.
+fn not_set_up(command: AtCommand, error: &ElmError) -> String {
+    match (command, error) {
+        (AtCommand::ExtendedAddress(_), ElmError::Unsupported(_)) => format!(
+            "this adapter cannot reach single control units that have an address byte, so the car was not \
+             asked: {error}. An ELM327 of version 1.4 or newer can. Standard fault codes and live values \
+             still work, without a module"
+        ),
+        // Every answer is checked for its sender, so this is not about a wrong one: it is about a
+        // module that seems silent, and about a request that is sent for nothing.
+        (AtCommand::ReceiveFilter(_), ElmError::Unsupported(_)) => format!(
+            "{error}. It tells the adapter which control unit to listen to. Without it the adapter may \
+             show nothing of this module, or everything on the bus, so the module was not asked. \
+             Status, fault codes and live values of standard OBD do not need it"
+        ),
+        _ => error.to_string(),
+    }
+}
+
 /// Whether the error means that nothing at all came back from the module.
 /// A damaged or refusing reply is still a reply.
 fn nothing_from_module(error: &ElmError) -> bool {
@@ -99,6 +129,7 @@ fn nothing_from_module(error: &ElmError) -> bool {
             | ElmError::Truncated
             | ElmError::Garbled
             | ElmError::Mismatch
+            | ElmError::Unaddressed
             | ElmError::Empty
             | ElmError::Contradicted
             | ElmError::Unsettled
@@ -128,6 +159,7 @@ pub struct Session<'a, T: Transport + ?Sized = dyn Transport> {
     /// Why nothing more is asked.
     pub(super) stopped: Option<String>,
     last_error: Option<ElmError>,
+    ended: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -150,7 +182,13 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
         let (tx, rx) = (module.tx, module.rx);
         let (mut elm, _) = start_in(transport, memory)?;
         elm.module = Some(rx);
+        if module.address.is_some() {
+            memory.add_addressed(rx);
+            elm.shape.known.insert(rx);
+        }
         let mut commands = Vec::new();
+        // First, so that an adapter that cannot do it is found before anything else is set.
+        commands.extend(module.address.map(AtCommand::ExtendedAddress));
         if tx.is_extended() {
             commands.extend([
                 AtCommand::ProtocolCan500Extended,
@@ -163,22 +201,27 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
         commands.extend([
             AtCommand::ReceiveFilter(rx),
             AtCommand::FlowControlHeader(tx),
-            AtCommand::FlowControlData,
+            module
+                .address
+                .map_or(AtCommand::FlowControlData, AtCommand::FlowControlDataTo),
             AtCommand::FlowControlOn,
         ]);
+        // Not after a clear no to it.
+        let left_on = |why: String, refused: bool| match module.address.is_some() && !refused {
+            true => format!("{why}; {ADDRESS_LEFT}"),
+            false => why,
+        };
         for command in commands {
-            elm.configure(command).map_err(|e| match (command, &e) {
-                // Every answer is checked for its sender, so this is not about a wrong one: it is about a
-                // module that seems silent, and about a request that is sent for nothing.
-                (AtCommand::ReceiveFilter(_), ElmError::Unsupported(_)) => format!(
-                    "{e}. It tells the adapter which control unit to listen to. Without it the adapter may \
-                     show nothing of this module, or everything on the bus, so the module was not asked. \
-                     Status, fault codes and live values of standard OBD do not need it"
-                ),
-                _ => e.to_string(),
+            elm.configure(command).map_err(|e| {
+                let address = matches!(command, AtCommand::ExtendedAddress(_));
+                // Half a yes ends the connection for another reason.
+                let no = ElmError::UnknownCommand.to_string();
+                let refused = address && elm.lost() == Some(no.as_str());
+                left_on(not_set_up(command, &e), refused)
             })?;
         }
-        elm.wait_longer().map_err(|e| e.to_string())?;
+        elm.wait_longer()
+            .map_err(|e| left_on(e.to_string(), false))?;
         let source = elm.source();
         let heard = memory.heard();
         let notes = [config.notes(source), heard.notes].concat();
@@ -198,6 +241,7 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             silent: 0,
             stopped: None,
             last_error: None,
+            ended: None,
             notes,
         })
     }
@@ -279,7 +323,7 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
                     let about = self.config.about_session(self.module, self.extended, &e);
                     self.config.explain_later(self.source, &e) + &about
                 }
-                false => self.config.explain(self.source, &e),
+                false => self.config.explain_module(self.module, self.source, &e),
             },
             error: (self.elm.requests() > before).then_some(e),
         });
@@ -311,10 +355,21 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
 
     /// One live value of the engine unit, asked for in between. The adapter is set back to this
     /// module after it.
+    ///
+    /// An address byte is off for the standard question: an adapter that was left with it on sent
+    /// later standard questions to the wrong unit
+    /// (<https://github.com/meatpiHQ/meatpi-components/blob/69c6f5b28b4e4a448ca77fca4e455b1971663a86/components/autopid/README.md?plain=1#L674-L690>).
+    /// A setting that the adapter does not confirm ends the connection.
     pub fn engine_value(&mut self, pid: u8) -> Result<Vec<u8>, ElmError> {
+        if self.module.address.is_some() {
+            self.elm.configure(AtCommand::ExtendedAddressOff)?;
+        }
         self.address(EVERY_UNIT, ENGINE)?;
         let reply = self.elm.request_from(ENGINE, &Request::current_data(pid));
         self.address(self.tx, self.rx)?;
+        if let Some(address) = self.module.address {
+            self.elm.configure(AtCommand::ExtendedAddress(address))?;
+        }
         let data = |message: Vec<u8>| message.get(2..).map(<[u8]>::to_vec);
         data(reply?).ok_or(ElmError::Truncated)
     }
@@ -332,7 +387,8 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
     /// Listens behind the last answer, for a conversation that may go on: what comes late would otherwise
     /// be left out.
     pub fn listen(&mut self) {
-        self.elm.end();
+        let ended = self.elm.end();
+        self.ended = self.ended.take().or(ended);
     }
 
     /// Closes and gives the reason for reading nothing. That the module said nothing at all comes first.
@@ -363,7 +419,18 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             self.notes.push(text.clone());
             cleanup = Some(text);
         }
-        self.elm.end();
+        // Before the last setting, so that what comes late does not run into that.
+        self.listen();
+        // On a connection that is given up this sends nothing and says why.
+        if self.module.address.is_some()
+            && let Err(e) = self.elm.configure(AtCommand::ExtendedAddressOff)
+        {
+            let text = format!("{ADDRESS_LEFT}: {e}");
+            self.notes.push(text.clone());
+            cleanup = Some(cleanup.map_or(text.clone(), |before| format!("{before}; {text}")));
+        }
+        self.listen();
+        self.notes.extend(self.ended.clone());
         let strays = self.elm.memory.heard().strays;
         // What came too late to be an answer is something too.
         let mut late = strays.iter().skip(self.earlier);
@@ -373,7 +440,7 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             format!(
                 "module {} did not answer: {}",
                 self.module.name,
-                self.config.explain(self.source, &error)
+                self.config.explain_module(self.module, self.source, &error)
             )
         });
         Closed {
@@ -382,6 +449,7 @@ impl<'a, T: Transport + ?Sized> Session<'a, T> {
             extended: self.extended,
             cleanup,
             silent,
+            ended: self.ended,
             notes: self.notes,
         }
     }

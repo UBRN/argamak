@@ -6,7 +6,7 @@ use argamak::car::Config;
 use argamak::common::Source;
 use argamak::link::Transport;
 use argamak::read::{self, About, TestReport};
-use common::{Log, car, psa, vehicle, with_session};
+use common::{Log, car, config, psa, vehicle, with_session};
 use std::process::Command;
 
 fn about() -> About {
@@ -318,4 +318,48 @@ fn an_unknown_kind_of_module_is_reported_without_its_bytes_and_with_its_codes() 
     assert!(!body.detail.contains("12 34"), "{}", body.detail);
     assert!(body.detail.contains("argamak identify"), "{}", body.detail);
     assert!(found(&report, "module bsi fault codes").answered);
+}
+
+/// BMW writes the last seven characters of a vehicle number on their own, on papers and on screens.
+#[test]
+fn a_short_vehicle_number_of_a_bmw_is_refused_and_a_model_name_is_not() {
+    let refused_with = |profile: &str, text: &str| {
+        let about = About {
+            car: Some(text.into()),
+            ..About::default()
+        };
+        let config = config(profile, None);
+        read::test_report(&config, about, &[], &mut || Ok(car(&[]) as _)).is_err()
+    };
+    let refused = |text: &str| refused_with("bmw-fg", text);
+    for number in [
+        "BMW 320d A123456",
+        "a123456",
+        "F30 NE12345",
+        "X5 (K012345)",
+        "BMW, 530e, 5B12345",
+        "1234567 X1",
+    ] {
+        assert!(refused(number), "{number}");
+    }
+    for name in [
+        "BMW 320i",
+        "X5 xDrive40i",
+        "BMW F30 2016",
+        "530e",
+        "Opel Corsa F 1.2",
+        "Volvo XC60 D4",
+        "Audi A4 B8",
+        "Q5 8R",
+        "Peugeot 3008",
+        "Citroen C4",
+        "118d sDrive18i M135i 250000 km",
+    ] {
+        assert!(!refused(name), "{name}");
+    }
+    assert!(refused_with("mini-f", "F56 A123456"));
+    // Other makes do not write it so, and there it is the reading of the odometer.
+    for name in ["Corsa F km45000", "Opel Corsa F 1.2 km85000"] {
+        assert!(!refused_with("psa-aee2010", name), "{name}");
+    }
 }

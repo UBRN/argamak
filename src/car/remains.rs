@@ -3,7 +3,7 @@
 
 use super::command::digits;
 use super::error::failure_line;
-use super::frames::{End, Shape, byte, frame, lines, long_length, unprefixed};
+use super::frames::{End, Shape, byte, frame, lines, long_length, room_behind, unprefixed};
 use super::reply::{BUSY, FILLER, is_filler};
 use crate::knowledge::CanId;
 use std::collections::BTreeSet;
@@ -29,14 +29,18 @@ pub(super) struct Remains {
     pub whole: bool,
     /// Its lines without spaces. None when it is whole.
     lines: Vec<String>,
+    /// What stands in each of them before the message.
+    front: &'static [u8],
     /// The number of the part that comes next, and how many bytes are still to come.
     due: Option<(u8, usize)>,
 }
 
 /// One frame, as far as it can be read.
 struct Frame {
-    /// Up to the damage, and never more than eight.
+    /// Behind what stands in front of the message, up to the damage, and never more than `room`.
     bytes: Vec<u8>,
+    /// How many of them a full one has.
+    room: usize,
     /// Each of them is a word of its own, behind an identifier.
     clean: bool,
     /// It is as long as eight bytes, so nothing of it is lost.
@@ -44,7 +48,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(words: &[&str], clean: bool) -> Frame {
+    fn new(words: &[&str], clean: bool, front: &[u8]) -> Frame {
         let mut bytes = Vec::new();
         for word in words {
             let hex = word.bytes().all(|b| b.is_ascii_hexdigit());
@@ -58,10 +62,19 @@ impl Frame {
                 break;
             }
         }
-        bytes.truncate(8);
+        bytes.truncate(room_behind(&[]));
+        // Where that is missing, the frame is read like one of any other unit.
+        let own = bytes.strip_prefix(front);
+        let front = if own.is_some() { front } else { &[] };
+        let (bytes, room) = (own.unwrap_or(&bytes).to_vec(), room_behind(front));
         let digits: usize = words.iter().map(|word| word.len()).sum();
         let full = digits == 16;
-        Frame { bytes, clean, full }
+        Frame {
+            bytes,
+            room,
+            clean,
+            full,
+        }
     }
 }
 
@@ -81,8 +94,9 @@ impl Remains {
                 if filled { one } else { is(rest) }
             }
             [first @ 0x10..=0x1F, second, rest @ ..] => {
-                let left = long_length(*first, *second).checked_sub(6);
-                let left = left.filter(|left| frame.full && rest.len() == 6 && *left > 0);
+                let left = long_length(*first, *second).checked_sub(rest.len());
+                let all = frame.full && frame.bytes.len() == frame.room;
+                let left = left.filter(|left| all && *left > 0);
                 Remains {
                     due: left.map(|left| (1, left)),
                     ..is(rest)
@@ -101,11 +115,11 @@ impl Remains {
         let Some((number, left)) = self.due.take() else {
             return;
         };
-        let used = left.min(7);
+        let used = left.min(frame.room.saturating_sub(1));
         self.take(frame.bytes.get(1..).unwrap_or_default(), used, frame);
         let rest = left.saturating_sub(used);
         // A lost space takes no digit away.
-        if frame.full && frame.bytes.len() == 8 && rest > 0 {
+        if frame.full && frame.bytes.len() == frame.room && rest > 0 {
             self.whole = false;
             self.due = Some((number.wrapping_add(1) % 16, rest));
         }
@@ -151,7 +165,7 @@ impl Remains {
             _ => BUSY,
         };
         let left_with = |filler: Option<u8>| {
-            let written = |message: &[u8]| written(unit, message, filler);
+            let written = |message: &[u8]| written(unit, self.front, message, filler);
             let mut frames = written(&[0x7F, service, refused]);
             frames.extend(written(&[0x7F, service, PENDING]));
             frames.extend(written(message));
@@ -166,10 +180,10 @@ impl Remains {
     }
 }
 
-/// The lines in which a unit gives this message, without spaces.
-fn written(unit: CanId, message: &[u8], filler: Option<u8>) -> Vec<String> {
+/// The lines in which a unit gives this message behind `front`, without spaces.
+fn written(unit: CanId, front: &[u8], message: &[u8], filler: Option<u8>) -> Vec<String> {
     let frame = |start: &[u8], data: &[u8]| {
-        let mut bytes = [start, data].concat();
+        let mut bytes = [front, start, data].concat();
         if let Some(filler) = filler {
             bytes.resize(8, filler);
         }
@@ -178,10 +192,12 @@ fn written(unit: CanId, message: &[u8], filler: Option<u8>) -> Vec<String> {
     let [high, low] = u16::try_from(message.len())
         .unwrap_or_default()
         .to_be_bytes();
-    match message.split_at_checked(6) {
-        Some((first, rest)) if message.len() > 7 => {
+    // Without the byte that says what kind of frame it is.
+    let most = room_behind(front).saturating_sub(1);
+    match message.split_at_checked(most.saturating_sub(1)) {
+        Some((first, rest)) if message.len() > most => {
             let numbers = (1..=15).chain([0]).cycle();
-            let parts = rest.chunks(7).zip(numbers);
+            let parts = rest.chunks(most).zip(numbers);
             let parts = parts.map(|(part, number)| frame(&[0x20 | number], part));
             [frame(&[0x10 | high, low], first)]
                 .into_iter()
@@ -232,7 +248,8 @@ fn id_digits(extended: bool) -> usize {
     if extended { 8 } else { 3 }
 }
 
-fn read(line: &str, extended: bool) -> Read<'_> {
+fn read<'a>(line: &'a str, shape: &Shape) -> Read<'a> {
+    let extended = shape.extended;
     let line = unprefixed(line);
     // An adapter that lost its settings numbers the parts of a long answer: "0: 49 02 01".
     let line = match line.split_once(':') {
@@ -254,9 +271,14 @@ fn read(line: &str, extended: bool) -> Read<'_> {
     let odd = !first.is_multiple_of(2);
     let starts = if extended { !odd } else { odd && first >= 3 };
     let joined = first > id_digits(extended);
-    let fits = |frame: &&str| !joined || frame.starts_with(['0', '1', '2']);
+    let from = CanId::parse(&id);
+    let kinds: &[char] = match shape.front(from) {
+        [] => &['0', '1', '2'],
+        _ => &['F', 'f'],
+    };
+    let fits = |frame: &&str| !joined || frame.starts_with(kinds);
     let fits = starts && behind.first().is_none_or(fits);
-    match CanId::parse(&id).filter(|_| fits) {
+    match from.filter(|_| fits) {
         Some(from) => Read {
             from: Some(from),
             words: behind,
@@ -272,8 +294,7 @@ fn read(line: &str, extended: bool) -> Read<'_> {
 
 /// Every message in a text, as far as it can be seen. A line that shows nothing gives an empty one.
 pub(super) fn remains(text: &str, shape: &Shape) -> Vec<Remains> {
-    let extended = shape.extended;
-    let text = lines_apart(text, extended);
+    let text = lines_apart(text, shape);
     let of_adapter = |line: &&str| {
         line.is_empty()
             || line.eq_ignore_ascii_case("OK")
@@ -285,11 +306,12 @@ pub(super) fn remains(text: &str, shape: &Shape) -> Vec<Remains> {
         .map(unprefixed)
         .filter(|line| !of_adapter(line))
     {
-        let clean = frame(line, extended).is_ok();
-        let seen = read(line, extended);
+        let clean = frame(line, shape).is_ok();
+        let seen = read(line, shape);
         let shown = line.split_ascii_whitespace().collect::<String>();
         let shown = shown.to_ascii_uppercase();
-        let whole = Frame::new(&seen.words, clean);
+        let front = shape.front(seen.from);
+        let whole = Frame::new(&seen.words, clean, front);
         // A long message goes on.
         if let [part @ 0x20..=0x2F, ..] = &whole.bytes[..]
             && let Some(long) = found.iter_mut().rfind(|one| {
@@ -302,9 +324,10 @@ pub(super) fn remains(text: &str, shape: &Shape) -> Vec<Remains> {
             continue;
         }
         let one = |words: &[&str]| {
-            let frame = Frame::new(words, clean);
+            let frame = Frame::new(words, clean, front);
             let mut one = Remains {
                 from: seen.from,
+                front,
                 lines: vec![shown.clone()],
                 ..Remains::begin(&frame)
             };
@@ -319,6 +342,7 @@ pub(super) fn remains(text: &str, shape: &Shape) -> Vec<Remains> {
         found.extend(all.filter(|one| one.from.is_some() || is_answer(one)));
         if found.len() == before {
             found.push(Remains {
+                front,
                 lines: vec![shown],
                 ..Remains::default()
             });
@@ -334,14 +358,14 @@ pub(super) fn hex(text: &str) -> String {
 }
 
 /// The message of a frame that shows no damage, empty for a part of a long one. `begun` tells whether the
-/// beginning of one came before it.
-fn undamaged(bytes: &[u8], begun: bool) -> Option<&[u8]> {
+/// beginning of one came before it, and `room` how many bytes a full frame has.
+fn undamaged(bytes: &[u8], room: usize, begun: bool) -> Option<&[u8]> {
     match bytes {
         [length @ 1..=7, rest @ ..] => {
             let (message, room) = rest.split_at_checked(usize::from(*length))?;
             is_filler(room).then_some(message)
         }
-        [0x10..=0x1F, rest @ ..] if rest.len() == 7 => Some(&[]),
+        [0x10..=0x1F, ..] if bytes.len() == room => Some(&[]),
         [0x20..=0x2F, ..] if begun => Some(&[]),
         _ => None,
     }
@@ -350,7 +374,7 @@ fn undamaged(bytes: &[u8], begun: bool) -> Option<&[u8]> {
 /// Who refuses with this reason in a text; `None` for a unit whose name was lost. Of a damaged line it is
 /// enough that it may say so anywhere, since its length, its name and the line end before it may be what was
 /// lost: a unit that is still at work would answer on top of the next request.
-pub(super) fn refusals(text: &str, extended: bool, code: u8) -> BTreeSet<Option<CanId>> {
+pub(super) fn refusals(text: &str, shape: &Shape, code: u8) -> BTreeSet<Option<CanId>> {
     // Every piece of a reply is looked at, and most have none.
     if !hex(text).contains("7F") {
         return BTreeSet::new();
@@ -358,12 +382,13 @@ pub(super) fn refusals(text: &str, extended: bool, code: u8) -> BTreeSet<Option<
     let wanted = format!("{code:02X}");
     let mut begun = BTreeSet::new();
     let who = |line: &str| {
-        let whole = frame(line, extended).ok();
+        let whole = frame(line, shape).ok();
         let whole = whole.as_ref().and_then(|(id, bytes)| {
             if matches!(bytes[..], [0x10..=0x1F, ..]) {
                 begun.insert(*id);
             }
-            undamaged(bytes, begun.contains(id))
+            let room = room_behind(shape.front(Some(*id)));
+            undamaged(bytes, room, begun.contains(id))
         });
         let says = match whole {
             Some(message) => {
@@ -378,22 +403,23 @@ pub(super) fn refusals(text: &str, extended: bool, code: u8) -> BTreeSet<Option<
                 behind.any(near)
             }
         };
-        says.then(|| read(line, extended).from)
+        says.then(|| read(line, shape).from)
     };
-    let text = lines_apart(text, extended);
+    let text = lines_apart(text, shape);
     lines(&text).map(unprefixed).filter_map(who).collect()
 }
 
 /// The same text with two frames apart that a lost line end joined: "... 00 007E8 04 43 ...". Only for
 /// identifiers that can stand there, since a byte that lost its space looks like one.
-fn lines_apart(text: &str, extended: bool) -> String {
+fn lines_apart(text: &str, shape: &Shape) -> String {
+    let extended = shape.extended;
     let mut apart = String::new();
     for line in lines(text) {
-        if frame(line, extended).is_ok() {
+        if frame(line, shape).is_ok() {
             apart.extend([line, "\r"]);
             continue;
         }
-        let own = read(line, extended).from;
+        let own = read(line, shape).from;
         let known =
             |id: &str| CanId::parse(id).is_some_and(|id| Some(id) == own || id.is_obd_answer());
         let words: Vec<&str> = line.split(' ').collect();

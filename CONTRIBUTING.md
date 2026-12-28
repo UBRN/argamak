@@ -91,6 +91,16 @@ You need Rust 1.89 or newer. On Debian or Ubuntu also `pkg-config`, `libdbus-1-d
   see `src/lib.rs`. A result that is dropped needs a comment that says why.
 - No code for features that do not exist yet.
 
+If you have recorded exchanges with real cars, an optional check runs the reading code over them and holds it
+against a second reading written from the standards alone (ISO 15765-2, ISO 14229). It takes a folder of `.jsonl` files,
+one exchange per line, with `id`, `transport` (`elm327` or `candump`), `request` and `lines`. Who was asked has to be in it
+too: `unit_address` for a unit with an address byte, or `tx` and `rx`. A record that names nobody counts only when all that
+came is standard OBD. `car` and `model_year` tell the cars of one file apart. The check prints counts and record ids and
+never a byte of an answer. Without the variable it passes and says that it was skipped. Such records can name a car's
+owner: do not add them here.
+
+    ARGAMAK_RECORDINGS=/path/to/records cargo test --release --test recordings -- --nocapture
+
 ## How a change is reviewed
 
 1. CI runs format, lint and tests on macOS and Linux, a build with the oldest supported Rust, and the licence and

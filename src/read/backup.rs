@@ -149,7 +149,7 @@ pub fn save_backup(
         file: path,
         saved: good,
         failed,
-        complete: failed == 0 && read.cleanup.is_none() && doubt.is_none(),
+        complete: failed == 0 && read.doubt().is_none() && doubt.is_none(),
         omitted,
         notes: read.notes,
     })

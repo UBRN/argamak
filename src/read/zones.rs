@@ -192,7 +192,7 @@ pub(super) fn read_zones_in(
         module: opened.module.name.clone(),
         definitions: opened.definitions,
         session: closed.session(),
-        complete: closed.cleanup.is_none() && rest.is_none(),
+        complete: closed.doubt().is_none() && rest.is_none(),
         zones,
         next_zone: rest.map(|(did, _)| format!("{did:04X}")),
         notes: closed.notes,

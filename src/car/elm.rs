@@ -173,6 +173,8 @@ impl<T: Transport + ?Sized> Elm<T> {
             return Err(error);
         }
         self.shape.extended |= matches!(command, AtCommand::ProtocolCan500Extended);
+        // For good: the units go on to put the address of the tester in front, whatever the adapter does.
+        self.shape.addressed |= matches!(command, AtCommand::ExtendedAddress(_));
         // The answer to "echo off", and in some adapters the next one, still begin with the command.
         self.echo_off |= !matches!(command, AtCommand::EchoOff);
         Ok(())
@@ -323,16 +325,16 @@ impl<T: Transport + ?Sized> Elm<T> {
     fn settings_lost(&self, sent: &Sent, text: &str) -> bool {
         let echoes = |line| behind_echo(line, sent.text).is_some();
         let echoed = self.echo_off && lines(text).any(echoes);
-        let bare = |service: &u8| lines(text).any(|line| headerless(line, *service));
+        let bare = |service: &u8| lines(text).any(|line| headerless(line, *service, &self.shape));
         echoed || sent.request.first().is_some_and(bare)
     }
 
     /// How much longer a complete line of an unfinished reply earns, if any.
     fn grace(&self, line: &str, limit: Duration) -> Option<Duration> {
-        if !refusals(line, self.shape.extended, PENDING).is_empty() {
+        if !refusals(line, &self.shape, PENDING).is_empty() {
             return Some(self.timeouts.pending);
         }
-        let (_, bytes) = frame(unprefixed(line), self.shape.extended).ok()?;
+        let (_, bytes) = frame(unprefixed(line), &self.shape).ok()?;
         // a first or following frame of a long reply
         matches!(bytes.first()? >> 4, 1 | 2).then_some(limit)
     }
@@ -500,6 +502,36 @@ mod tests {
         // lines that are no part of a long reply earn no extra time
         let chatter = vec![(100, "7E8 02 43 00 00 00 00 00 00\r"); 3];
         assert_eq!(timed(chatter, 2000), Err(ElmError::Timeout));
+    }
+
+    /// Behind an address byte the number of a frame and "please wait" are one byte further on.
+    #[test]
+    fn with_an_address_a_long_reply_and_a_pending_unit_still_earn_time() {
+        let ms = Duration::from_millis;
+        let ask = |pieces| {
+            let timeouts = Timeouts {
+                car: ms(150),
+                pending: ms(200),
+                total: ms(2000),
+                ..TIMEOUTS
+            };
+            let mut elm = Elm::new(Box::new(Timed(pieces)), timeouts);
+            elm.shape.addressed = true;
+            elm.request_from(CanId::standard(0x612), &Request::read_identifier(0xF190))
+        };
+        let frames = vec![
+            (100, "612 F1 10 0E 62 F1 90 41 42\r"),
+            (100, "612 F1 21 43 44 45 46 47 48\r"),
+            (100, "612 F1 22 49 4A 4B 00 00 00\r>"),
+        ];
+        assert_eq!(ask(frames).unwrap().len(), 14);
+        let wait = "612 F1 03 7F 22 78 00 00 00\r";
+        let pieces = vec![
+            (100, wait),
+            (120, wait),
+            (120, "612 F1 04 62 F1 90 41 00 00\r>"),
+        ];
+        assert_eq!(ask(pieces), Ok(vec![0x62, 0xF1, 0x90, 0x41]));
     }
 
     #[test]

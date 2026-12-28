@@ -102,7 +102,10 @@ impl<'a> ModuleReadings<'a> {
                 list.left_out
             ));
         }
-        let judged = list.judged;
+        let mut judged = list.judged;
+        let ended = closed.and_then(|end| end.ended.clone());
+        let reasons = [judged.reason, ended].into_iter().flatten();
+        judged.reason = reasons.reduce(|one, other| format!("{one}; {other}"));
         let ok = judged.reason.is_none();
         Ok(ModuleFaults {
             source: closed.map_or_else(|| self.config.target.source(), |end| end.source),

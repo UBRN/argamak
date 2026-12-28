@@ -129,11 +129,11 @@ pub(super) fn read_identifiers(
         profile: config.profile.id.clone(),
         module: module.name.clone(),
         session: closed.session(),
-        complete: closed.cleanup.is_none() && identifiers.iter().all(|i| i.ok),
+        complete: closed.doubt().is_none() && identifiers.iter().all(|i| i.ok),
         identifiers,
         variant,
         variant_reason,
-        cleanup: closed.cleanup,
+        cleanup: closed.doubt(),
         notes: closed.notes,
     };
     found.take_back(&closed.strays, module);

@@ -21,7 +21,11 @@ impl Session {
         let store = std::env::temp_dir().join("argamak-no-such-store");
         let mut server = Command::new(env!("CARGO_BIN_EXE_argamak"))
             .env("ARGAMAK_STORE", store)
-            .args(["mcp", "--profile", "psa-aee2010", "--zones-dir", zones])
+            .args(["mcp", "--zones-dir", zones])
+            .args(match extra.contains(&"--profile") {
+                true => &[][..],
+                false => &["--profile", "psa-aee2010"],
+            })
             .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -542,4 +546,20 @@ fn a_change_of_a_real_car_cannot_even_be_planned() {
     assert!(error.to_string().contains("simulator only"), "{error}");
     assert!(!place.exists());
     std::fs::remove_dir_all(store).unwrap();
+}
+
+/// A BMW unit is reached through the same tools, and its serial number stays hidden.
+#[test]
+fn a_unit_behind_an_address_byte_is_read() {
+    let mut mcp = Session::start(&["--profile", "bmw-fg"]);
+    mcp.hello();
+    let found = mcp.call("identify", json!({"module": "engine"}));
+    assert_eq!(found["isError"], false, "{found}");
+    let data = &found["structuredContent"];
+    assert_eq!(data["complete"], true, "{data}");
+    assert_eq!(data["identifiers"][2]["masked"], true);
+    assert!(!found.to_string().contains("SIMBMW"));
+    let faults = mcp.call("read_faults", json!({"module": "engine"}));
+    assert_eq!(faults["isError"], false, "{faults}");
+    assert_eq!(faults["structuredContent"]["codes"][0]["code"], "P0171-00");
 }

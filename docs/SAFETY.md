@@ -85,6 +85,11 @@ California's smog check programme lists these problems with scan tools
   information (OBD service 09). Only `full-read` sends that request, and only after the car has answered on CAN. Do
   not use `full-read` on such a truck, and on any car use it with the engine off.
 
+**BMW and MINI: do not ask a locked car.** An armed alarm can go off when the car is asked over the OBD socket
+([reported for BMW i3 and others](https://github.com/Iternio-Planning-AB/abrp-obd/blob/cf63ab14e24c2248b3cfb0bd8fb637079742022c/README.md?plain=1#L30-L33),
+[also for MINI](https://dauntlessdevices.com/obd-device-triggering-alarm-on-bmw-and-mini-cooper/)). Argamak cannot tell
+whether the car is locked. Unlock it before you plug the adapter in.
+
 The list is not complete. Many cars from before about 2008 do not use CAN for diagnostics. If yours is older, or you
 do not know, find out before you connect.
 
@@ -103,6 +108,9 @@ workshop, and tell them what you ran.
 ## Honest limits
 
 - Module addresses and identification rules come from public projects and are unverified here.
+- Single units of a BMW were never asked on a car by this project. They need an adapter that carries out `ATCEA`. Some
+  copies may accept the command and not carry it out. Then a request leaves without its address byte, and no unit knows
+  that it is meant.
 - A value or a code can be wrong. Cheap adapters can lose or change characters, and not every damaged reply can be
   recognised. Check anything that matters with a second tool.
 - Two readings of a list that agree rule out chance, not an error that comes the same way twice. How often such an error
@@ -124,7 +132,7 @@ Hiding works by rules and can miss something. Read before you share.
 |---|---|
 | `identify`, `zones`, MCP | the whole VIN, serial numbers, and every value that may be one or may hold a name or a text. `--show-identity` shows it for `identify` and `zones`; MCP cannot |
 | `backup` | the same data is not saved. Settings are in the file |
-| `report` | no fault code, no live value and no bytes of a unit are in it. In what you type yourself only a VIN is looked for |
+| `report` | no fault code, no live value and no bytes of a unit are in it. In what you type yourself only a VIN is looked for; under a BMW or MINI profile also its last seven characters in `--car`, which BMW writes on their own |
 | `--record` | the VIN, serial numbers, settings, and every reply with three capital letters or digits in a row. So a part number, a code or a live value can be missing too |
 | the file of `full-read` | nothing: it holds the VIN, serial numbers and settings. Do not share it |
 | snapshots and the journal in `~/.argamak` | nothing. Do not share them |

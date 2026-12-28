@@ -70,6 +70,28 @@ pub mod maybe_zone {
     }
 }
 
+/// One byte: two hex digits.
+pub mod maybe_byte {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(byte: &Option<u8>, s: S) -> Result<S::Ok, S::Error> {
+        match byte {
+            Some(byte) => s.serialize_str(&digits(&[*byte])),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+        let text = String::deserialize(d)?;
+        match bytes_from(&text).as_deref() {
+            Some(&[byte]) => Ok(Some(byte)),
+            _ => Err(D::Error::custom(
+                "an address is two hex digits, like \"12\"",
+            )),
+        }
+    }
+}
+
 pub mod byte_lists {
     use super::*;
 

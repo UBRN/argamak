@@ -34,6 +34,14 @@ pub struct Module {
     /// The address it is asked on, and the one it answers on.
     pub tx: CanId,
     pub rx: CanId,
+    /// The unit's own address, sent as the first data byte of every frame, where many units share
+    /// one request identifier (BMW and MINI). Its replies then begin with the tester's byte F1.
+    #[serde(
+        default,
+        with = "written::maybe_byte",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub address: Option<u8>,
     pub pins: Option<String>,
     /// The definitions of a module that comes in one kind only.
     pub zone_file: Option<String>,

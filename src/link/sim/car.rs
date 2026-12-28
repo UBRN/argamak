@@ -1,6 +1,7 @@
 //! The simulated control units, and which address reaches which of them.
 
 use super::adapter::Adapter;
+use super::bmw;
 use super::memory::Memory;
 use super::psa::{self, PsaUnit, Reply};
 use std::io;
@@ -11,7 +12,7 @@ const ABS_CODES: [[u8; 4]; 2] = [[0x52, 0x34, 0x56, 0x09], [0xC1, 0x00, 0x00, 0x
 /// C0545-49 stored.
 const STEERING_CODES: [[u8; 4]; 1] = [[0x45, 0x45, 0x49, 0x08]];
 
-const SILENCE: &str = "NO DATA";
+pub(super) const SILENCE: &str = "NO DATA";
 
 pub(super) struct Car {
     pub engine_off: bool,
@@ -56,6 +57,10 @@ impl Car {
         // A module is reached only with the matching identifier length.
         if (id.len() == 8) != adapter.long_ids {
             return Ok(SILENCE.into());
+        }
+        // With an address byte in front only the unit at that address knows what is asked.
+        if let Some(address) = adapter.address {
+            return Ok(bmw::ask(adapter, address, &request));
         }
         let (answers_as, unit) = match (id.as_str(), adapter.filter.as_str()) {
             ("" | "7DF", _) => {

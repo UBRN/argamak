@@ -7,10 +7,13 @@
 //! and the steering (6B5) give fault codes only. Three modules on 29-bit identifiers give
 //! identification only.
 //!
+//! Behind the identifier 6F1 are made-up units of the BMW and MINI kind (`bmw.rs`).
+//!
 //! The body computer also has zones that show the awkward cases: B001 answers only in the extended
 //! session, B002 says "response pending" first, B003 always refuses and B004 never answers.
 
 mod adapter;
+mod bmw;
 mod car;
 mod memory;
 mod psa;

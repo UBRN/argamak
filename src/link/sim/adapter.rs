@@ -11,8 +11,10 @@ pub(super) struct Adapter {
     priority: String,
     pub long_ids: bool,
     flow_header: String,
-    flow_data: bool,
+    flow_data: String,
     flow_on: bool,
+    /// The address byte the adapter puts in front of every frame, when it was told one.
+    pub address: Option<u8>,
 }
 
 impl Adapter {
@@ -30,10 +32,16 @@ impl Adapter {
             "SP6" => self.long_ids = false,
             "SP7" => self.long_ids = true,
             "RV" => return "12.4V",
-            "FCSD 300000" => self.flow_data = true,
             "FCSM 1" => self.flow_on = true,
+            "CEA" => self.address = None,
             _ => {
-                if let Some(id) = value("SH ") {
+                if let Some(data) = value("FCSD ").filter(|data| data.ends_with("300000")) {
+                    self.flow_data = data;
+                } else if let Some(address) =
+                    value("CEA ").and_then(|hex| u8::from_str_radix(&hex, 16).ok())
+                {
+                    self.address = Some(address);
+                } else if let Some(id) = value("SH ") {
                     self.header = id;
                 } else if let Some(bits) = value("CP ") {
                     self.priority = bits;
@@ -59,8 +67,18 @@ impl Adapter {
 
     /// Formats a message as the adapter shows its CAN frames.
     pub fn frames(&self, id: &str, message: &[u8]) -> String {
+        self.cut(id, &[], message)
+    }
+
+    /// The same from a unit that begins every frame with the tester's byte, which leaves one byte
+    /// less for the message.
+    pub fn addressed_frames(&self, id: &str, message: &[u8]) -> String {
+        self.cut(id, &[0xF1], message)
+    }
+
+    fn cut(&self, id: &str, front: &[u8], message: &[u8]) -> String {
         let line = |start: &[u8], data: &[u8]| {
-            let mut bytes = [start, data].concat();
+            let mut bytes = [front, start, data].concat();
             bytes.resize(8, 0);
             let pairs: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
             if self.headers {
@@ -80,7 +98,15 @@ impl Adapter {
             }
         };
         let length = message.len();
-        let long = message.split_at_checked(6).filter(|_| length > 7);
+        // What a first frame and a following one hold of the message; a single one holds one more
+        // than the first.
+        let (first_holds, next_holds) = match front {
+            [] => (6, 7),
+            _ => (5, 6),
+        };
+        let long = message
+            .split_at_checked(first_holds)
+            .filter(|_| length > next_holds);
         let Some((first, rest)) = long else {
             return line(&[length as u8], message);
         };
@@ -88,9 +114,13 @@ impl Adapter {
         // To a module outside standard OBD, the adapter can only ask for the rest
         // of a long reply when flow control was set up for that module.
         let module = !matches!(self.header.as_str(), "" | "7DF");
-        let flow = self.flow_on && self.flow_data && self.flow_header == self.request_id();
+        let data = match self.address {
+            Some(address) => format!("{address:02X}300000"),
+            None => "300000".into(),
+        };
+        let flow = self.flow_on && self.flow_data == data && self.flow_header == self.request_id();
         if !module || flow {
-            for (number, chunk) in (0..16).cycle().skip(1).zip(rest.chunks(7)) {
+            for (number, chunk) in (0..16).cycle().skip(1).zip(rest.chunks(next_holds)) {
                 lines.push(line(&[0x20 | number], chunk));
             }
         }

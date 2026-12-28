@@ -32,9 +32,9 @@ cars; every client uses the same core. Brand knowledge lives in data files, not 
    no auto-connect to an adapter that was merely found.
 7. One request at a time. What comes when nothing is due is not taken for an answer, and ends the connection. What it says
    is not thrown away either: a late list counts as evidence, and a late second answer takes a value back.
-8. Supported: ISO 15765-4 CAN at 500 kbit/s, 11-bit identifiers, and 29-bit identifiers for modules of a profile that
-   lists them. A car that speaks something else stays silent: that is an error, and it names the protocol as a possible
-   cause.
+8. Supported: ISO 15765-4 CAN at 500 kbit/s, 11-bit identifiers, and for the modules of a profile that says so 29-bit
+   identifiers or an address byte in front of every frame (CAN extended addressing, as BMW uses it). A car that speaks
+   something else stays silent: that is an error, and it names the protocol as a possible cause.
 9. When the state of the adapter or of a request is uncertain, nothing more is sent on that connection. The one exception is
    the reset at its very start, which is sent once more after the line has gone quiet: it gives a known state.
 
@@ -54,9 +54,14 @@ a module without a public source is left out.
   some units, identification, over plain 11-bit CAN. Whether most units answer a request for their codes is assumed
   from the standard. Status: unverified.
 - `opel-corsa-d`: standard OBD-II only; no module address has a public source that may be used.
-- `bmw-fg`, `mini-f`: standard OBD-II only, since single units need an addressing with an extra address byte that Argamak
-  does not have. Nobody should ask a locked car: an armed alarm can go off, and Argamak cannot tell. These two also name the
-  head unit for `headunit` ([CARPLAY.md](CARPLAY.md)). Status: unverified.
+- `bmw-fg`: BMW F and G series. Standard OBD-II, and fault codes and identification of single units behind the
+  identifier 6F1, told apart by an address byte; brakes, steering and airbag give codes only. A unit is listed when
+  public recordings from two unrelated projects show it answering. Never tried on a car by this project; that a unit
+  gives its codes through an ELM327 is assumed from the standard. Status: unverified.
+- `mini-f`: MINI F55 to F60. Standard OBD-II only until a second independent source shows the answers of more than two
+  units. Status: unverified.
+- Nobody should ask a locked BMW or MINI: an armed alarm can go off, and Argamak cannot tell. Both profiles also name the
+  head unit for `headunit` ([CARPLAY.md](CARPLAY.md)).
 
 Zone definitions are read at run time from a PyPSADiag checkout given by `--zones-dir` or `ARGAMAK_ZONES_DIR`. Those files
 are GPL-2.0 and are not copied into this repository; tests use small hand-written fixtures in the same format.
@@ -130,11 +135,13 @@ list counts only when all of this is true:
 - **Each of the two fits in itself:** length, count, sender and status bits. A code whose status has none of the bits asked
   for, and bits that the module says it does not support, makes the list incomplete. So does a module that names one code
   twice in one answer, with two states; both are shown, whatever a later answer says.
-- **Nothing speaks against it.** Evidence against a list is a code that came, but not in two readings, or out of turn,
-  and anything else the unit sent that cannot be read whole. Two equal readings do not outvote it. An error of the adapter or
-  of the connection behind the last answer counts against all three standard lists. There are two exceptions.
-  Damage that can be this same list with one run of characters lost is no evidence. And a fault that two equal readings have
-  in one state, and another reading in another state, is given in the state of the two.
+- **Nothing speaks against it.** Evidence against a list is a code that came, but not in two readings, or out of turn, and
+  anything else the unit sent that cannot be read whole. Two equal readings do not outvote it. An error of the adapter or
+  of the connection behind the last answer counts against all three standard lists, and against the list of a module when
+  it comes while Argamak listens after it; one in the answer to the last setting is only said beside the list. There are
+  two exceptions. Damage that can be this same list with one run of characters lost is
+  no evidence. And a fault that two equal readings have in one state, and another reading in another state, is given in
+  the state of the two.
 - **The unit counts as many.** A full reading also asks for the warning light, and with it each unit says how many confirmed
   codes it has. When that is another number than its list of stored codes has, the list is not known, and the reason gives
   both numbers.
@@ -183,10 +190,11 @@ the damage are shown as seen once. When it shows only that something was said, t
   answer is waited for longer than 30 seconds in all, also when it goes on over a new connection. Setting up the adapter and
   the pauses for listening come on top. A request to change the session does not count among the four, and is not repeated
   because its answer is unclear.
-- **One command has one memory.** It holds which units were heard, what was said out of turn, and what to know about the
-  adapter, over all connections of the command. Every connection ends with a listening time of 1.1 seconds. `report` and
-  `full-read` judge their lists and values by all that was heard until their end, so a code that comes while a module is read
-  still counts. What comes after the end is lost, and the next command knows nothing of it.
+- **One command has one memory.** It holds which units were heard and which of them have an address byte, what was said
+  out of turn, and what to know about the adapter, over all connections of the command. Every connection ends with a
+  listening time of 1.1 seconds. `report` and `full-read` judge their lists and values by all that was heard until their
+  end, so a code that comes while a module is read still counts. What comes after the end is lost, and the next command
+  knows nothing of it.
 - **Several connections** for one reading are used by `report` and `full-read` only. `dtc`, the web page and MCP have one
   for a reading: when a late answer ends it after the first round, no list is accepted, and what was seen is shown.
 - **An adapter that does not know a setting.** Without `ATAT0` or `ATSTFF` it may miss a slow unit. It is used all the same,
@@ -230,6 +238,13 @@ not how often it happens.
 - **The web page** holds the core as WebAssembly and reads on the phone itself ([WEB.md](WEB.md)). It has questions for
   status, fault codes and live values, and none that shows identity data or changes anything; what plans and applies changes
   is not built into it. What it reads is sent nowhere.
+- **Units behind an address byte** (BMW). The adapter puts the byte in front of every request (`ATCEA`). The unit puts the
+  address of the tester, `F1`, in front of every frame of its answer, so a frame holds one byte less. Which units do that
+  is known in one place (`src/car/frames.rs`). The byte is taken off as soon as a line is read, and every rule above
+  counts for what is behind it, also for damaged and late lines. A whole frame without it is not the answer of the unit
+  and ends the connection. The byte is switched off for a standard question in between and when the unit is left; when the
+  adapter does not confirm that, nothing more is sent, and the result says so. Some copies of the adapter may accept the
+  command without using it. The unit is then silent, which is an error that names this cause and never "no codes".
 - **Volvo SPA modules** over 29-bit CAN: identification only, from a fixed list of data identifiers in the profile. Free
   reading of arbitrary identifiers is not offered there: a read has upset a driver-assistance module on a related car.
 
@@ -353,6 +368,6 @@ No GPL, AGPL, non-commercial or unlicensed code or data enters this repository. 
 
 ## Later, each its own decision
 
-Writing to a real car, DoIP, a full-screen terminal interface, other brands, single control units of a BMW or MINI,
-CarPlay beyond the check of a head unit, publishing the web page, the app around it on an iPhone, and whether anything is
+Writing to a real car, DoIP, a full-screen terminal interface, other brands, single control units of a MINI, CarPlay
+beyond the check of a head unit, publishing the web page, the app around it on an iPhone, and whether anything is
 ever counted about its use.

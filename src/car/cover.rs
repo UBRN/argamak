@@ -3,7 +3,7 @@
 //! where the request is known to give nothing personal and the reply belongs to it. Everything else that
 //! could be a byte is written as "xx".
 
-use super::frames::{frame, sender, unprefixed};
+use super::frames::{Shape, frame, sender, unprefixed};
 use super::reply::is_filler;
 use crate::common::ZoneId;
 use crate::knowledge::definitions::is_identification;
@@ -16,8 +16,8 @@ pub(super) struct Cover {
     /// The identifiers whose content may be seen: those that tell the kind of a unit or its part number.
     /// Settings may hold a name, a plate or a telephone, and nobody knows them all.
     shown: BTreeSet<ZoneId>,
-    /// 29-bit identifiers were selected.
-    extended: bool,
+    /// How the lines of the units look.
+    shape: Shape,
 }
 
 /// What a request asks for, as far as its reply is judged by it.
@@ -40,15 +40,17 @@ impl Cover {
         });
         Cover {
             shown: listed.collect(),
-            extended: false,
+            shape: Shape::default(),
         }
     }
 
     /// Takes note of a setting that changes how lines look.
     pub fn follow(&mut self, sent: &str) {
         match sent {
-            "ATSP7" => self.extended = true,
-            "ATSP6" | "ATZ" => self.extended = false,
+            "ATSP7" => self.shape.extended = true,
+            "ATSP6" => self.shape.extended = false,
+            "ATZ" => self.shape = Shape::default(),
+            _ if sent.starts_with("ATCEA ") => self.shape.addressed = true,
             _ => {}
         }
     }
@@ -111,7 +113,7 @@ impl Cover {
             let text = String::from_utf8_lossy(line);
             let text = match unprefixed(text.trim()) {
                 "" => text.into_owned(),
-                rest => match frame(rest.trim_end_matches('>'), self.extended) {
+                rest => match frame(rest.trim_end_matches('>'), &self.shape) {
                     Ok((id, bytes)) => {
                         let visible = visible(asked, &bytes, due.entry(id).or_default());
                         // Without the numbers and lengths, which would stand between the parts, and without
@@ -125,7 +127,8 @@ impl Cover {
                         let content = content.filter(|(_, visible)| **visible);
                         let of_unit = seen.entry(id).or_default();
                         of_unit.extend(content.map(|(byte, _)| *byte));
-                        // An identifier of 29 bits is shown as four pairs or as one word.
+                        // An identifier of 29 bits is shown as four pairs or as one word. The address
+                        // behind it says nothing about a car either.
                         let words = rest.trim_end_matches('>').split_whitespace().count();
                         let id_words = words.saturating_sub(bytes.len());
                         let hidden = repeat_n(true, id_words).chain(visible);
@@ -134,7 +137,7 @@ impl Cover {
                     Err(_) => {
                         // Nobody knows whose line it was, so no long reply goes on after it.
                         due.clear();
-                        let id = sender(rest, self.extended).map(|id| id.to_string());
+                        let id = sender(rest, self.shape.extended).map(|id| id.to_string());
                         loose(&text, |word| word == sent || Some(word) == id.as_deref())
                     }
                 },

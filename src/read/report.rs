@@ -82,12 +82,21 @@ fn holds_vehicle_number(text: &str) -> bool {
     grouped || parts.iter().any(glued)
 }
 
+/// Whether somebody typed the last seven characters of a vehicle number, which BMW writes on their
+/// own: five digits behind two letters or digits, such as A123456. No model name looks like that.
+fn holds_short_vehicle_number(text: &str) -> bool {
+    let mut parts = text.split(|c: char| !c.is_ascii_alphanumeric());
+    parts.any(|part| part.len() == 7 && part.bytes().skip(2).all(|b| b.is_ascii_digit()))
+}
+
 impl About {
-    fn check(&self) -> Result<(), String> {
+    fn check(&self, profile: &str) -> Result<(), String> {
         let mut texts = [&self.car, &self.adapter].into_iter().flatten();
         let numbered =
             |text: &String| data_looks_like_identity(text.as_bytes()) || holds_vehicle_number(text);
-        match texts.any(numbered) {
+        let is_bmw = profile.starts_with("bmw-") || profile.starts_with("mini-");
+        let short = is_bmw && self.car.as_deref().is_some_and(holds_short_vehicle_number);
+        match short || texts.any(numbered) {
             true => Err(
                 "the description seems to hold a vehicle number (VIN) or a serial number; leave it \
                  out, because a report is public"
@@ -105,7 +114,7 @@ pub fn test_report(
     modules: &[String],
     open: Open,
 ) -> Result<TestReport, String> {
-    about.check()?;
+    about.check(&config.profile.id)?;
     let modules = each_once(config, modules)?;
     let link = Reused::default();
     let memory = Memory::default();

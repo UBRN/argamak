@@ -11,6 +11,8 @@ pub struct Heard {
     /// Every control unit that has sent anything, except to a request for it alone: such a module need not
     /// answer the whole car.
     pub units: BTreeSet<CanId>,
+    /// Units with an address byte that were asked. They put the address of the tester in front of every frame.
+    addressed: BTreeSet<CanId>,
     /// What was said and not taken as an answer.
     pub strays: Vec<Stray>,
     /// What a person has to know about the adapter.
@@ -32,6 +34,14 @@ impl Memory {
     /// The control units that were heard until now.
     pub fn units(&self) -> BTreeSet<CanId> {
         self.lock().units.clone()
+    }
+
+    pub(super) fn addressed(&self) -> BTreeSet<CanId> {
+        self.lock().addressed.clone()
+    }
+
+    pub(super) fn add_addressed(&self, unit: CanId) {
+        self.lock().addressed.insert(unit);
     }
 
     /// The last list that this unit gave to such a request, on whatever connection.

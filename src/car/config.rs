@@ -92,6 +92,24 @@ impl Config {
 }
 
 impl Config {
+    /// The same for a module that has never answered.
+    pub(super) fn explain_module(
+        &self,
+        module: &Module,
+        source: Source,
+        error: &ElmError,
+    ) -> String {
+        let text = self.explain(source, error);
+        match module.address.is_some() && silent_car(source, error) {
+            true => format!(
+                "{}. An adapter that accepts the address command without using it looks the same (some cheap \
+                 copies do that); standard fault codes and live values still work then",
+                text.trim_end_matches('.')
+            ),
+            false => text,
+        }
+    }
+
     /// The same for a connection on which somebody has answered before: silence is then no sign of the
     /// ignition or the wiring.
     pub fn explain_later(&self, source: Source, error: &ElmError) -> String {

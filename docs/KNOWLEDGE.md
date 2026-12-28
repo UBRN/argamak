@@ -37,7 +37,7 @@ rule is in [CONTRIBUTING.md](../CONTRIBUTING.md); the maintainer decides about e
 | Evidence | Means |
 |---|---|
 | `documented` | a public source says it |
-| `reported` | a person says it worked, or went wrong, on a car |
+| `reported` | a person says it worked, or went wrong, on a car, or a public recording shows a real car answering |
 | `confirmed` | seen on a car, with a test report |
 
 A `confirmed` entry also says where it was seen: `car`, `year`, `adapter`, `date` and the link of the `report`, as in
@@ -67,6 +67,7 @@ One `[[modules]]` block for each control unit, with `sources`, `origin` and `evi
 | `name` | yes | short name, used in commands |
 | `label` | yes | what it is in the car |
 | `tx`, `rx` | yes | the CAN identifier it is asked on, and the one it answers on. Three hex digits (11-bit, up to 7FF) or eight (29-bit), both the same kind |
+| `address` | no | **as on a BMW:** the unit's own diagnostic address, two hex digits, such as `"12"` for the engine unit. See [One identifier for many units](#one-identifier-for-many-units) |
 | `pins` | no | OBD connector pins, such as `"6/14"` |
 | `identify` | no | identification identifiers to read, only from F080 to F1FF |
 | `identity` | no | zones whose content must stay hidden, such as F190 (the VIN) and F18C (the serial number). Both are needed when the settings of the module can be read |
@@ -75,7 +76,24 @@ One `[[modules]]` block for each control unit, with `sources`, `origin` and `evi
 | `live` | no | zones that change by themselves, such as a voltage or a counter |
 | `zone_file` | no | name of a definition file in a PyPSADiag copy, when the unit comes in one kind |
 
-Every module of a file has a name and addresses of its own.
+Every module of a file has a name and a reply identifier (`rx`) of its own, and one `tx` serves one module only,
+unless the modules have an `address`.
+
+### One identifier for many units
+
+BMW F and G series ask every control unit on the same identifier, `6F1`, through the gateway. Which unit is meant stands
+in the first byte of the frame, before the length: that is the unit's address, the number a workshop tool shows next to
+it (engine 12, gearbox 18). The unit answers on an identifier of its own, `600` plus the address, and puts `F1`, the
+address of the tester, in front.
+
+Such a module gets `tx = "6F1"`, `rx = "612"` and `address = "12"`. Several modules may share a `tx` when each has
+an address and the addresses differ. A file in which one module of a `tx` has an address and another has none is
+refused. So are the addresses `00` and `F1` (the tester's own), and on `6F1` an `rx` that is not `600` plus the
+address. An address goes with three-digit identifiers only, and a module with one cannot have settings that can be
+changed. A module with `safety = true` has no `identify` and no definitions, with an address or without one.
+
+The adapter needs the command `ATCEA` for this (ELM327 version 1.4 or newer). One that does not know it gets an
+error that says so, and the car is not asked.
 
 A module that comes in several kinds has `[[modules.variants]]` blocks instead of `zone_file`, each with `sources`,
 `origin` and `evidence`. How a unit shows its kind and how it is unlocked is known to the program for **PSA units

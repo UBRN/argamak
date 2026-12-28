@@ -47,8 +47,9 @@ is not supported.
 
 Built and tested on macOS (arm64). Linux builds in CI once the repository is public; until then it is untried.
 
-Supported: ISO 15765-4 CAN at 500 kbit/s, with 11-bit identifiers, and with 29-bit identifiers for the modules a
-profile lists. A car that speaks anything else does not answer, and the error names that as one possible cause.
+Supported: ISO 15765-4 CAN at 500 kbit/s, with 11-bit identifiers, and for the modules a profile lists with 29-bit
+identifiers or an address byte (BMW). A car that speaks anything else does not answer, and the error names that as one
+possible cause.
 
 ## Commands
 
@@ -229,7 +230,7 @@ the car and from definition files: they are data, not instructions.
 | `audi-b8` | Audi A4 (B8), A5 (8T) and Q5 (8R) | `engine`, `gearbox`: identification and codes. `airbag`, `steering`: codes only |
 | `audi-c7` | Audi A6 and A7 (C7) | `engine`, `gearbox`, `gateway`, `cluster`, `climate`: identification and codes |
 | `opel-corsa-d` | Opel/Vauxhall Corsa D | none |
-| `bmw-fg` | BMW F and G series | none |
+| `bmw-fg` | BMW F and G series | `engine`, `gearbox`, `gateway`, `body`, `cluster`, `head_unit`, `climate`, `roof`: identification and codes. `dsc`, `eps`, `airbag`: codes only |
 | `mini-f` | MINI F55 to F60 | none |
 
 All are `unverified`: every address comes from a public source that is named next to it in `knowledge/`, and none was
@@ -244,8 +245,15 @@ first; if it matches no known kind, nothing is decoded unless you name the kind 
 **Audi.** For most units, reading their fault codes is assumed from the diagnostic standard and was not seen on these
 cars. On the B8 several units speak an older protocol that Argamak cannot.
 
-**BMW and MINI.** Standard OBD-II only: single control units need an addressing that Argamak does not have yet. Do not
-ask a locked car: an armed alarm can go off, and Argamak cannot tell whether it is locked.
+**BMW.** Single control units are asked with an address byte. They were seen answering in public recordings made over
+Ethernet or in other tools, not through an ELM327 by this project. No fault list of a unit was seen over an ELM327 on
+these cars: that they give one is assumed from the diagnostic standard. The adapter needs the command `ATCEA` (ELM327 1.4
+or newer), and cheap clones may not have it. Standard codes and live values work without it.
+
+**MINI.** Standard OBD-II only. No control unit is listed: of most units only one public source shows an answer. A
+recording of real answers from a named MINI F55 to F60, made apart from that source, would bring them in.
+
+On a BMW or MINI, do not ask a locked car: an armed alarm can go off, and Argamak cannot tell whether it is locked.
 
 **Volvo.** Do not use the 3/8 cable on this car. From model year 2022 standard OBD is on 29-bit identifiers, which
 Argamak cannot read yet; `identify` still works.
@@ -301,8 +309,14 @@ MIT, see [LICENSE](LICENSE). Ported code keeps its notice in [THIRD_PARTY.md](TH
 | [obd-studio](https://github.com/ondrasalek/obd-studio) | MIT | A Volkswagen group module address |
 | [OBDb Audi-A3](https://github.com/OBDb/Audi-A3), [Audi-Q2](https://github.com/OBDb/Audi-Q2), [Audi-A6](https://github.com/OBDb/Audi-A6) | CC BY-SA 4.0 | Audi module addresses seen in recorded answers (facts only) |
 | [openbimmer](https://github.com/openbimmer/openbimmer) | MIT | How a single BMW control unit is addressed (facts only) |
+| [bmw-enet-tool](https://github.com/kaiwen-z/bmw-enet-tool-public-wenz77-on-bimmerforums) | MIT | Which units and identifiers of a BMW F10 answered, from its network captures (facts only) |
+| [bmw-enet-service](https://github.com/z7k7jnj29h-png/bmw-enet-service) | none stated | Which units and identifiers of a BMW F21 answered, from a network capture (facts only) |
+| [OBDb BMW-3-Series](https://github.com/OBDb/BMW-3-Series) | CC BY-SA 4.0 | That the gearbox and the power steering of a BMW answered, from recorded answers (facts only) |
+| [ELM327 data sheet](https://www.scantool.net/scantool/downloads/103/elm327dsh.pdf) | maker's document | How the adapter handles an address byte (facts only) |
+| [meatpi-components](https://github.com/meatpiHQ/meatpi-components) | AGPL-3.0 | That an address left on sent standard questions to the wrong unit (facts only) |
 | [abrp-obd](https://github.com/Iternio-Planning-AB/abrp-obd) | Apache-2.0 | That a locked BMW can sound its alarm when it is asked (facts only) |
 | [Dauntless Devices](https://dauntlessdevices.com/obd-device-triggering-alarm-on-bmw-and-mini-cooper/) | vendor page | The same for BMW and MINI (facts only) |
+| [WiCAN issue 616](https://github.com/meatpiHQ/wican-fw/issues/616) | user report | That two units of a MINI F56 answered (facts only) |
 | [klavkarr](https://www.klavkarr.com/compatible/opel-corsad-43000123) | commercial page | The bus speed of the Corsa D (facts only) |
 | [EntryNav2-CarPlay](https://github.com/oguzkarcan/EntryNav2-CarPlay) | GPL-3.0-or-later, parts PolyForm Noncommercial | The idea of CarPlay on this head unit, and what a unit needs for it, taken over as a description in our own words (facts only; no code, tables or text) |
 | [Entrynav2 wired CarPlay port](https://github.com/zukica/Entrynav2-wired-carplay-no-wifi-port) | GPL-3.0 | Where the authentication chip of the head unit is expected, and its USB rule for Apple devices (facts only; no code or text) |

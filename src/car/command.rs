@@ -29,7 +29,13 @@ pub enum AtCommand {
     ReceiveFilter(CanId),
     FlowControlHeader(CanId),
     FlowControlData,
+    /// The same with the address of the unit in front, which the adapter does not add by itself.
+    FlowControlDataTo(u8),
     FlowControlOn,
+    /// The adapter puts this address in front of every frame it sends, and lets through only frames
+    /// that begin with the tester's own, F1 ("CAN extended addressing", ELM327 1.4 and newer).
+    ExtendedAddress(u8),
+    ExtendedAddressOff,
     /// The adapter must not shorten its wait after fast answers.
     FixedTiming,
     /// Longest wait the adapter offers for a module's answer (about 1 s).
@@ -56,9 +62,12 @@ impl AtCommand {
             AtCommand::ReceiveFilter(id) => format!("ATCRA {id}"),
             AtCommand::FlowControlHeader(id) => format!("ATFCSH {id}"),
             AtCommand::FlowControlData => "ATFCSD 300000".into(),
+            AtCommand::FlowControlDataTo(address) => format!("ATFCSD {address:02X}300000"),
             AtCommand::FlowControlOn => "ATFCSM 1".into(),
             AtCommand::FixedTiming => "ATAT0".into(),
             AtCommand::LongTimeout => "ATSTFF".into(),
+            AtCommand::ExtendedAddress(address) => format!("ATCEA {address:02X}"),
+            AtCommand::ExtendedAddressOff => "ATCEA".into(),
         }
     }
 }

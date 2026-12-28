@@ -38,6 +38,11 @@ pub enum ElmError {
     Pending,
     #[error("the reply does not belong to the request; another tool may be talking to the car")]
     Mismatch,
+    #[error(
+        "a reply did not begin with the tester's byte F1: the adapter does not address single control units \
+         as an ELM327 does, or another tool is talking to the car"
+    )]
+    Unaddressed,
     #[error("the control unit gave two answers that do not fit together, so none is believed")]
     Contradicted,
     /// A frame alone could not prove this value.
@@ -109,6 +114,7 @@ impl ElmError {
                 | ElmError::AdapterReset
                 | ElmError::Unexpected
                 | ElmError::Mismatch
+                | ElmError::Unaddressed
                 | ElmError::Empty
                 | ElmError::Pending
                 | ElmError::Timeout

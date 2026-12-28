@@ -32,6 +32,8 @@ struct Noisy {
     dice: Dice,
     /// The identifier whose answers it was told to let through.
     filter: String,
+    /// What a unit that is asked by an address byte puts in front of every frame.
+    front: &'static [u8],
     output: VecDeque<Vec<u8>>,
 }
 
@@ -40,6 +42,7 @@ impl Noisy {
         Box::new(Noisy {
             dice: Dice::new(seed),
             filter: "7E8".into(),
+            front: &[],
             output: VecDeque::new(),
         })
     }
@@ -48,6 +51,10 @@ impl Noisy {
         if let Some(filter) = line.strip_prefix("ATCRA ") {
             self.filter = filter.to_owned();
         }
+        if line.starts_with("ATCEA") {
+            self.front = if line == "ATCEA" { &[] } else { &[0xF1] };
+        }
+        let front = self.front;
         let dice = &mut self.dice;
         let whole = match line {
             "ATZ" => "\r\rELM327 v1.5\r\r>".to_owned(),
@@ -62,8 +69,8 @@ impl Noisy {
                 match dice.below(12) {
                     0 => format!("{word}\r\r>"),
                     1 => format!("{id} 03 7F {} 78\r{word}\r>", &line[..2]),
-                    2 => format!("{}\r{word}\r>", frames(dice, id, line)),
-                    _ => format!("{}\r\r>", frames(dice, id, line)),
+                    2 => format!("{}\r{word}\r>", frames(dice, id, front, line)),
+                    _ => format!("{}\r\r>", frames(dice, id, front, line)),
                 }
             }
         };
@@ -77,7 +84,7 @@ impl Noisy {
 }
 
 /// An answer of any length that begins as the answer to `line` has to.
-fn frames(dice: &mut Dice, id: &str, line: &str) -> String {
+fn frames(dice: &mut Dice, id: &str, front: &[u8], line: &str) -> String {
     let digits: Vec<u8> = (0..line.len() / 2)
         .filter_map(|i| u8::from_str_radix(line.get(2 * i..2 * i + 2)?, 16).ok())
         .collect();
@@ -89,16 +96,23 @@ fn frames(dice: &mut Dice, id: &str, line: &str) -> String {
         _ if line.starts_with("01") => message.extend(&dice.bytes(1)),
         _ => message.extend(dice.bytes(30)),
     }
-    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!(" {b:02X}")).collect() };
-    if message.len() <= 7 {
+    let hex = |bytes: &[u8]| -> String {
+        let bytes = front.iter().chain(bytes);
+        bytes.map(|b| format!(" {b:02X}")).collect()
+    };
+    // Without the byte that says what kind of frame it is.
+    let most = 7 - front.len();
+    if message.len() <= most {
         message.insert(0, message.len() as u8);
-        message.resize(8, 0);
+        message.resize(most + 1, 0);
         return format!("{id}{}", hex(&message));
     }
-    let (first, rest) = message.split_at(6);
-    let mut text = format!("{id} 10 {:02X}{}", message.len(), hex(first));
-    for (index, chunk) in rest.chunks(7).enumerate() {
-        text += &format!("\r{id} 2{:X}{}", (index + 1) % 16, hex(chunk));
+    let (first, rest) = message.split_at(most - 1);
+    let length = [0x10, message.len() as u8];
+    let mut text = format!("{id}{}", hex(&[&length, first].concat()));
+    for (index, chunk) in rest.chunks(most).enumerate() {
+        let number = 0x20 | ((index as u8 + 1) % 16);
+        text += &format!("\r{id}{}", hex(&[&[number], chunk].concat()));
     }
     text
 }
@@ -124,7 +138,7 @@ impl Transport for Noisy {
 fn a_reply_of_any_kind_ends_in_an_answer_or_an_error() {
     let mut dice = Dice::new(1);
     for _ in 0..20_000 {
-        let whole = frames(&mut dice, "7E8", "22F190");
+        let whole = frames(&mut dice, "7E8", &[], "22F190");
         let text = match dice.chance(80) {
             true => dice.damaged(whole.as_bytes()),
             false => dice.bytes(60),
@@ -154,8 +168,9 @@ fn a_reply_of_any_kind_ends_in_an_answer_or_an_error() {
 #[test]
 fn every_way_to_read_survives_a_noisy_adapter() {
     let (psa, volvo) = (psa(), config("volvo-spa", None));
+    let bmw = config("bmw-fg", None);
     let dir = scratch("noisy");
-    let (mut answered, mut finished) = (0, 0);
+    let (mut answered, mut finished, mut identified) = (0, 0, 0);
     for seed in 0..150 {
         let car = || Noisy::new(seed) as Box<dyn Transport>;
         answered += usize::from(read::status(&psa, car()).is_ok_and(|s| s.car_answers));
@@ -168,6 +183,8 @@ fn every_way_to_read_survives_a_noisy_adapter() {
         }
         let _ = read::module_faults(&psa, car(), "abs");
         let _ = read::identify(&volvo, car(), "cem", false);
+        let _ = read::module_faults(&bmw, car(), "dsc");
+        identified += usize::from(read::identify(&bmw, car(), "engine", true).is_ok());
         let modules = ["bsi".to_owned(), "abs".to_owned()];
         let _ = read::test_report(&psa, About::default(), &modules, &mut || Ok(car()));
         let full = read::full_read(&psa, &modules, &mut || Ok(car()), &mut |_| Ok(()));
@@ -178,6 +195,7 @@ fn every_way_to_read_survives_a_noisy_adapter() {
         "the noise lets something through: {answered}"
     );
     assert!(finished > 5, "and so for a full reading: {finished}");
+    assert!(identified > 20, "and behind an address: {identified}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -194,6 +212,7 @@ fn a_change_survives_a_unit_that_answers_nonsense() {
         let whole = frames(
             &mut dice,
             "652",
+            &[],
             &format!("{:0<6}", command.replace("AT", "00")),
         );
         let reply = String::from_utf8_lossy(&dice.damaged(whole.as_bytes())).into_owned();
