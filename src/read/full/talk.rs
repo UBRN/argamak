@@ -213,7 +213,7 @@ impl<'a> Talk<'a> {
         let mut asked = BTreeSet::from([ENGINE]);
         if let Service::Live = service {
             // Every unit has answered this one before, at the start of a connection.
-            let units = self.memory.heard().units.into_iter();
+            let units = self.memory.units().into_iter();
             asked.extend(units.filter(|unit| unit.is_obd_answer()));
         }
         let mut answers = self.ask_list(&service.request(0), &asked)?;

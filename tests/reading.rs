@@ -6,6 +6,7 @@ mod common;
 use argamak::car::Config;
 use argamak::link::sim::Simulator;
 use argamak::read;
+use common::ivi::two_backups;
 use common::{car, config, fixtures, psa, scratch, times, vehicle, with_session};
 
 fn read_all(config: &Config, car: Box<Simulator>, module: &str) -> Result<read::Zones, String> {
@@ -366,15 +367,7 @@ fn a_broken_included_file_is_named() {
 #[test]
 fn a_change_decoded_under_an_unverified_profile_says_so() {
     let dir = scratch("diff-note");
-    let save = |name: &str, misbehave: &[(&str, &str)]| {
-        let dir = dir.join(name);
-        std::fs::create_dir(&dir).unwrap();
-        read::save_backup(&psa(), car(misbehave), "ivi", &dir)
-            .unwrap()
-            .file
-    };
-    let first = save("a", &[]);
-    let second = save("b", &[("22A001", "664 04 62 A0 01 02 00 00 00")]);
+    let [first, second] = two_backups(&dir);
     let diff = read::diff(&first, &second, Some(&fixtures())).unwrap();
     assert!(
         diff.notes.iter().any(|n| n.contains("unverified")),

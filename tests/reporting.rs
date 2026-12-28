@@ -74,11 +74,9 @@ fn it_says_what_answered_and_what_did_not() {
 fn a_named_module_is_identified_and_a_safety_module_gives_its_codes() {
     let log = Log::default();
     let open = || {
-        let car = car(&[]);
-        Box::new(Listed {
-            car,
-            log: log.clone(),
-        }) as Box<dyn Transport>
+        let mut car = car(&[]);
+        car.log_into(log.clone());
+        car as Box<dyn Transport>
     };
     let report = report(&psa(), &["ivi", "abs"], open);
     assert!(found(&report, "module ivi").detail.contains("RCC"));
@@ -96,24 +94,6 @@ fn a_named_module_is_identified_and_a_safety_module_gives_its_codes() {
             asked,
             "{header}"
         );
-    }
-}
-
-struct Listed {
-    car: Box<argamak::link::sim::Simulator>,
-    log: Log,
-}
-
-impl Transport for Listed {
-    fn send(&mut self, line: &argamak::link::Line) -> std::io::Result<()> {
-        self.log.lock().unwrap().push(line.text().to_owned());
-        self.car.send(line)
-    }
-    fn receive(&mut self, timeout: std::time::Duration) -> std::io::Result<Option<Vec<u8>>> {
-        self.car.receive(timeout)
-    }
-    fn source(&self) -> Source {
-        self.car.source()
     }
 }
 

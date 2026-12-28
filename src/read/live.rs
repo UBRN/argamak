@@ -3,7 +3,7 @@
 use super::Stop;
 use super::standard::{ENGINE_SILENT, Obd, listed_again};
 use crate::car::{
-    self, Config, ENGINE, ElmError, GIVE_UP_AFTER, Memory, Request, SENSORS, Sensor, Stray,
+    self, Config, ENGINE, ElmError, GIVE_UP_AFTER, Heard, Memory, Request, SENSORS, Sensor, Stray,
     answered_again, start_in,
 };
 use crate::common::Source;
@@ -199,35 +199,33 @@ impl Sampling {
         }
     }
 
+    /// Notes which other units had to do with the value, when the numbers are those of `chosen`.
+    fn note_units(&self, chosen: Option<CanId>, notes: &mut Vec<String>) {
+        let name = self.sensor.name;
+        let answered = self.values.len();
+        if let Some(id) = chosen.filter(|_| answered > 1) {
+            notes.push(format!(
+                "{name}: {answered} control units answered; the values are those of {id}"
+            ));
+        }
+        for id in &self.unlisted {
+            notes.push(format!(
+                "{name}: control unit {id} answered without listing this value; not used"
+            ));
+        }
+        if self.asked && chosen != Some(ENGINE) && self.units.contains(&ENGINE) {
+            let why = self.errors.get(&ENGINE).map_or("no answer", String::as_str);
+            notes.push(format!("{name}: the engine unit 7E8 gave no value: {why}"));
+        }
+    }
+
     /// The numbers of one unit only: the engine unit's if it gave any.
     fn finish(mut self, samples: u32, notes: &mut Vec<String>) -> Reading {
         let chosen = match self.values.contains_key(&ENGINE) {
             true => Some(ENGINE),
             false => self.values.keys().next().copied(),
         };
-        if let Some(id) = chosen
-            && self.values.len() > 1
-        {
-            notes.push(format!(
-                "{}: {} control units answered; the values are those of {}",
-                self.sensor.name,
-                self.values.len(),
-                id
-            ));
-        }
-        for id in &self.unlisted {
-            notes.push(format!(
-                "{}: control unit {} answered without listing this value; not used",
-                self.sensor.name, id
-            ));
-        }
-        if self.asked && chosen != Some(ENGINE) && self.units.contains(&ENGINE) {
-            let why = self.errors.get(&ENGINE).map_or("no answer", String::as_str);
-            notes.push(format!(
-                "{}: the engine unit 7E8 gave no value: {why}",
-                self.sensor.name
-            ));
-        }
+        self.note_units(chosen, notes);
         let values = chosen
             .and_then(|id| self.values.remove(&id))
             .unwrap_or_default();
@@ -318,7 +316,7 @@ pub fn live_until(
 ) -> Result<Live, String> {
     let memory = Memory::default();
     let sampled = sample(config, transport, names, samples, stop, &memory)?;
-    Ok(sampled.judged())
+    Ok(sampled.judged(&memory.heard()))
 }
 
 /// What was sampled. As with the fault codes, what it is worth depends on everything the command hears.
@@ -328,7 +326,6 @@ pub(super) struct Sampled {
     samples: u32,
     sampling: Vec<Sampling>,
     notes: Vec<String>,
-    memory: Memory,
 }
 
 /// Samples as one step of a longer command, which judges it at its end.
@@ -368,13 +365,11 @@ pub(super) fn sample(
         samples,
         sampling,
         notes,
-        memory: memory.clone(),
     })
 }
 
 impl Sampled {
-    pub fn judged(mut self) -> Live {
-        let heard = self.memory.heard();
+    pub fn judged(mut self, heard: &Heard) -> Live {
         let finish = |mut one: Sampling| {
             one.take_back(&heard.strays, &heard.units);
             one.finish(self.samples, &mut self.notes)

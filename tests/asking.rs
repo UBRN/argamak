@@ -11,8 +11,6 @@ use argamak::read;
 use common::late::{Late, count};
 use common::{Log, car, config, logged, psa, sent_after, times, with_session};
 use serde_json::Value;
-use std::io;
-use std::time::Duration;
 
 const ENGINE: CanId = CanId::standard(0x7E8);
 const BODY: CanId = CanId::standard(0x652);
@@ -34,35 +32,25 @@ fn requests(log: &Log) -> Vec<String> {
 /// As real cars do: every short answer ends where its message ends.
 const CUT: (&str, &str) = ("0100", "7E8 06 41 00 9E 3E 80 01");
 
-/// Gives the next of these answers to every request for one value.
-struct Next(Box<Simulator>, &'static str, Vec<&'static str>);
-
-impl Transport for Next {
-    fn send(&mut self, line: &argamak::link::Line) -> io::Result<()> {
-        if line.text() == self.1 && !self.2.is_empty() {
-            let answer = self.2.remove(0);
-            self.0.answer(self.1, answer);
-        }
-        self.0.send(line)
+/// Gives these answers to one request, one after the other, and then the last of them every time.
+fn one_by_one(mut car: Box<Simulator>, request: &str, answers: &[&str]) -> Box<Simulator> {
+    for answer in answers {
+        car.answer_first(request, answer);
+        car.answer(request, answer);
     }
-    fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        self.0.receive(timeout)
-    }
-    fn source(&self) -> argamak::common::Source {
-        self.0.source()
-    }
+    car
 }
 
 #[test]
 fn a_live_value_that_changes_between_two_readings_is_given() {
-    let turning = vec![
+    let turning = [
         "7E8 04 41 0C 1A F8",
         "7E8 04 41 0C 1A FC",
         "7E8 04 41 0C 1B 04",
         "7E8 04 41 0C 1B 08",
     ];
-    let car = Next(car(&[CUT]), "010C", turning);
-    let live = read::live(&psa(), Box::new(car), &rpm(), 2).unwrap();
+    let car = one_by_one(car(&[CUT]), "010C", &turning);
+    let live = read::live(&psa(), car, &rpm(), 2).unwrap();
     let rpm = &live.readings[0];
     assert_eq!(
         (rpm.state, rpm.count, rpm.failed),
@@ -77,14 +65,14 @@ fn a_live_value_that_changes_between_two_readings_is_given() {
 /// Nobody can tell a voltage or a counter of a module from a part number by its bytes.
 #[test]
 fn a_changing_value_of_a_module_is_called_that_and_not_damaged() {
-    let volts = vec![
+    let volts = [
         "652 05 62 A0 01 00 70",
         "652 05 62 A0 01 00 80",
         "652 05 62 A0 01 00 90",
         "652 05 62 A0 01 00 A0",
     ];
-    let car = Next(car(&[]), "22A001", volts);
-    let zones = common::read_zones(&psa(), Box::new(car), "bsi", Some("A001")).unwrap();
+    let car = one_by_one(car(&[]), "22A001", &volts);
+    let zones = common::read_zones(&psa(), car, "bsi", Some("A001")).unwrap();
     let reason = zones.zones[0].reason.as_deref().unwrap();
     assert!(
         reason.contains("changes") && !reason.contains("cut off"),
@@ -136,8 +124,8 @@ fn no_mix_of_reasons_asks_one_thing_more_than_four_times() {
     ];
     let mix = |mix: [&'static str; 3], config: &Config, opened: usize| {
         let (link, log) = logged(&[]);
-        let link = Next(link, "22A001", mix.repeat(3));
-        let _ = common::read_zones(config, Box::new(link), "bsi", Some("A001"));
+        let link = one_by_one(link, "22A001", &mix.repeat(3));
+        let _ = common::read_zones(config, link, "bsi", Some("A001"));
         assert!(times(&log, "22A001") <= 4, "{mix:?}: {:?}", requests(&log));
         assert!(
             times(&log, "1003") <= opened,

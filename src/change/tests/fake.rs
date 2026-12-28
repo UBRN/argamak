@@ -37,6 +37,8 @@ pub enum OnWrite {
     Ignore,
     StoreOther,
     AlsoChange(ZoneId),
+    /// The value goes into another zone.
+    Miss(ZoneId),
     /// Another zone does not answer any more.
     Silence(ZoneId),
     Disappear,
@@ -221,6 +223,7 @@ impl WritableUnit for FakeUnit {
                     unit.set(zone, bytes);
                     unit.set(other, &[0x77, 0x77]);
                 }
+                OnWrite::Miss(other) => unit.set(other, bytes),
                 OnWrite::Silence(other) => {
                     unit.set(zone, bytes);
                     unit.zones.insert(other, ZoneRead::Silent);

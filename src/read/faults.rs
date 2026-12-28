@@ -4,8 +4,8 @@
 use super::report::Open;
 use super::standard::{ENGINE_SILENT, Obd};
 use crate::car::{
-    Answers, BETWEEN_READINGS, Config, ENGINE, Elm, ElmError, MOST_READINGS, Memory, Readings,
-    Request, Stray, start_in,
+    Answers, BETWEEN_READINGS, Config, ENGINE, Elm, ElmError, Heard, MOST_READINGS, Memory,
+    Readings, Request, Stray, start_in,
 };
 use crate::common::{Instant, Source};
 use crate::knowledge::CanId;
@@ -117,9 +117,10 @@ pub fn faults(config: &Config, transport: Box<dyn Transport>) -> Result<Faults, 
         link.take()
             .ok_or_else(|| "there is one connection only".to_owned())
     };
-    let mut lists = Lists::new(config, &Memory::default());
+    let memory = Memory::default();
+    let mut lists = Lists::new(config, &memory);
     lists.read(&mut open);
-    lists.judged()
+    lists.judged(&memory.heard())
 }
 
 /// The three lists as they were read, or not yet. What they are worth depends on everything that the command
@@ -215,18 +216,15 @@ impl<'a> Lists<'a> {
     /// Everybody who has to be in every list, as far as it is known. No list is complete without the engine
     /// unit.
     fn units(&self) -> BTreeSet<CanId> {
-        let mut units = self.memory.heard().units;
+        let mut units = self.memory.units();
         units.insert(ENGINE);
         units
     }
 
-    /// What they say by now. An error means that nothing at all is known.
-    pub fn judged(&self) -> Result<Faults, String> {
-        let heard = self.memory.heard();
-        let [stored, pending, mut permanent] = self
-            .lists
-            .each_ref()
-            .map(|list| self.judge(list, &heard.strays));
+    /// What they say after everything that was `heard`. An error means that nothing at all is known.
+    pub fn judged(&self, heard: &Heard) -> Result<Faults, String> {
+        let [stored, pending, mut permanent] =
+            self.lists.each_ref().map(|list| self.judge(list, heard));
         // Without a single reading only what came out of turn can say something.
         let unread = self.lists.iter().all(|list| list.rounds.is_empty());
         let nothing = [&stored, &pending, &permanent]
@@ -246,7 +244,7 @@ impl<'a> Lists<'a> {
         if !heard.units.contains(&ENGINE) {
             notes.push(ENGINE_SILENT.into());
         }
-        notes.extend(heard.notes);
+        notes.extend(heard.notes.iter().cloned());
         Ok(Faults {
             source: self.source,
             profile: self.config.profile.id.clone(),
@@ -258,7 +256,8 @@ impl<'a> Lists<'a> {
     }
 
     /// Judges one list against every unit and with everything that was heard.
-    fn judge(&self, list: &List, strays: &[Stray]) -> CodeList {
+    fn judge(&self, list: &List, heard: &Heard) -> CodeList {
+        let strays = &heard.strays;
         let (mut codes, mut seen_once) = (Vec::new(), Vec::new());
         let mut problems = Vec::new();
         // Who gave such a list out of turn has something to say about it, whoever else is there.
@@ -266,7 +265,8 @@ impl<'a> Lists<'a> {
             let unit = stray.from().filter(|_| !stray.message().is_empty())?;
             stray.may_be(&list.request, unit).then_some(unit)
         });
-        let units: BTreeSet<CanId> = self.units().into_iter().chain(said).collect();
+        let units = heard.units.iter().copied().chain([ENGINE]);
+        let units: BTreeSet<CanId> = units.chain(said).collect();
         for unit in units {
             let judged = list.readings(unit, strays).judged();
             codes.extend(judged.codes);

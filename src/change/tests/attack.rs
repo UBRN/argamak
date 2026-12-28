@@ -3,20 +3,15 @@
 
 use super::fake::*;
 use crate::change::*;
-use crate::common::ZoneId;
 use crate::store::*;
 use std::collections::BTreeSet;
-
-fn ctx(now: u64, name: &str) -> Context {
-    at(now, name)
-}
 
 fn settle(
     unit: &mut FakeUnit,
     vault: &mut FakeVault,
     now: u64,
 ) -> Result<Option<Outcome>, Failure> {
-    recover(unit, vault, &rules(), &ctx(now, "u"), &BTreeSet::new())
+    recover(unit, vault, &rules(), &at(now, "u"), &BTreeSet::new())
 }
 
 fn go(
@@ -32,7 +27,7 @@ fn go(
 /// The light was switched on, and the connection is fresh.
 fn changed() -> (FakeUnit, FakeVault) {
     let (mut unit, mut vault, plan, _) = planned();
-    go(&mut unit, &mut vault, &rules(), &ctx(1010, "s2"), &plan).unwrap();
+    go(&mut unit, &mut vault, &rules(), &at(1010, "s2"), &plan).unwrap();
     unit.reconnect();
     (unit, vault)
 }
@@ -47,7 +42,7 @@ fn a_link_fault_together_with_a_store_fault_never_closes_the_entry_wrongly() {
                 let (mut unit, mut vault, plan, _) = planned();
                 unit.fail_at = Some((index, when));
                 vault.fail = Some(("mark", 0, took_effect));
-                let result = go(&mut unit, &mut vault, &rules(), &ctx(1010, "s2"), &plan);
+                let result = go(&mut unit, &mut vault, &rules(), &at(1010, "s2"), &plan);
                 assert!(result.is_err());
                 assert!(unit.writes() <= 1);
                 assert!(matches!(
@@ -57,7 +52,7 @@ fn a_link_fault_together_with_a_store_fault_never_closes_the_entry_wrongly() {
 
                 unit.reconnect();
                 vault.works_again();
-                let again = go(&mut unit, &mut vault, &rules(), &ctx(1011, "s3"), &plan);
+                let again = go(&mut unit, &mut vault, &rules(), &at(1011, "s3"), &plan);
                 if index >= 17 {
                     assert_eq!(error(again), Refusal::OpenChange(LIGHTS).into());
                     assert_eq!(unit.writes(), 0);
@@ -73,7 +68,7 @@ fn a_recover_that_breaks_anywhere_can_be_run_again() {
         for when in [When::Before, When::After] {
             let (mut unit, mut vault, plan, _) = planned();
             unit.fail_at = Some((18, When::After));
-            assert!(go(&mut unit, &mut vault, &rules(), &ctx(1010, "s2"), &plan).is_err());
+            assert!(go(&mut unit, &mut vault, &rules(), &at(1010, "s2"), &plan).is_err());
             unit.reconnect();
             unit.fail_at = Some((index, when));
             assert!(settle(&mut unit, &mut vault, 1020).is_err());
@@ -91,10 +86,10 @@ fn a_recover_that_breaks_anywhere_can_be_run_again() {
 fn an_undo_that_breaks_anywhere_writes_at_most_once_and_settles() {
     for index in 0..26 {
         let (mut unit, mut vault) = changed();
-        let back = undo(&mut unit, &mut vault, &rules(), &ctx(1020, "s3")).unwrap();
+        let back = undo(&mut unit, &mut vault, &rules(), &at(1020, "s3")).unwrap();
         unit.reconnect();
         unit.fail_at = Some((index, When::After));
-        assert!(go(&mut unit, &mut vault, &rules(), &ctx(1030, "s4"), &back).is_err());
+        assert!(go(&mut unit, &mut vault, &rules(), &at(1030, "s4"), &back).is_err());
         assert!(unit.writes() <= 1);
         unit.reconnect();
         settle(&mut unit, &mut vault, 1040).unwrap();
@@ -109,8 +104,8 @@ fn an_undo_that_breaks_anywhere_writes_at_most_once_and_settles() {
 #[test]
 fn the_same_plan_applied_twice_writes_once() {
     let (mut unit, mut vault, plan, _) = planned();
-    go(&mut unit, &mut vault, &rules(), &ctx(1010, "s2"), &plan).unwrap();
-    let again = go(&mut unit, &mut vault, &rules(), &ctx(1011, "s3"), &plan);
+    go(&mut unit, &mut vault, &rules(), &at(1010, "s2"), &plan).unwrap();
+    let again = go(&mut unit, &mut vault, &rules(), &at(1011, "s3"), &plan);
     assert_eq!(error(again), Refusal::ChangedSince(LIGHTS).into());
     assert_eq!(unit.writes(), 1);
 }
@@ -126,11 +121,11 @@ fn two_plans_made_side_by_side_cannot_overwrite_each_other() {
     both.fields.push(second);
     let mut unit = FakeUnit::new();
     let mut vault = FakeVault::default();
-    let first = plan(&mut unit, &mut vault, &both, &ctx(1000, "a"), &lights_on()).unwrap();
+    let first = plan(&mut unit, &mut vault, &both, &at(1000, "a"), &lights_on()).unwrap();
     let door = change(LIGHTS, "door light", "on");
-    let other = plan(&mut unit, &mut vault, &both, &ctx(1001, "b"), &door).unwrap();
-    go(&mut unit, &mut vault, &both, &ctx(1010, "c"), &first).unwrap();
-    let late = go(&mut unit, &mut vault, &both, &ctx(1011, "d"), &other);
+    let other = plan(&mut unit, &mut vault, &both, &at(1001, "b"), &door).unwrap();
+    go(&mut unit, &mut vault, &both, &at(1010, "c"), &first).unwrap();
+    let late = go(&mut unit, &mut vault, &both, &at(1011, "d"), &other);
     assert_eq!(error(late), Refusal::ChangedSince(LIGHTS).into());
     assert!(unit.holds(LIGHTS, &LIGHTS_ON));
 }
@@ -149,7 +144,7 @@ fn rules_that_became_stricter_after_the_plan_win() {
         let (mut unit, mut vault, plan, _) = planned();
         let mut stricter = rules();
         tighten(&mut stricter);
-        assert!(go(&mut unit, &mut vault, &stricter, &ctx(1010, "s2"), &plan).is_err());
+        assert!(go(&mut unit, &mut vault, &stricter, &at(1010, "s2"), &plan).is_err());
         assert!(unit.calls.is_empty() && vault.journal.is_empty());
     }
 }
@@ -158,9 +153,9 @@ fn rules_that_became_stricter_after_the_plan_win() {
 fn the_largest_times_do_not_overflow() {
     let mut unit = FakeUnit::new();
     let mut vault = FakeVault::default();
-    let context = ctx(u64::MAX, "s1");
+    let context = at(u64::MAX, "s1");
     let last = plan(&mut unit, &mut vault, &rules(), &context, &lights_on()).unwrap();
-    let result = go(&mut unit, &mut vault, &rules(), &ctx(u64::MAX, "s2"), &last);
+    let result = go(&mut unit, &mut vault, &rules(), &at(u64::MAX, "s2"), &last);
     assert_eq!(error(result), Refusal::Expired.into());
 }
 
@@ -183,7 +178,7 @@ fn a_definition_with_impossible_numbers_never_lets_a_foreign_bit_through() {
             &mut FakeUnit::new(),
             &mut FakeVault::default(),
             &odd,
-            &ctx(1000, "s1"),
+            &at(1000, "s1"),
             &lights_on(),
         );
         assert_eq!(error(result), Refusal::TouchesMore(LIGHTS));
@@ -198,7 +193,7 @@ fn a_plan_changes_one_field_even_when_the_field_has_the_reserved_name() {
     // Every bit of the zone differs from s1, in and outside the defined setting.
     unit.set(LIGHTS, &[0x70, 0xFE]);
     let request = change(LIGHTS, WHOLE_ZONE, "s1");
-    let result = plan(&mut unit, &mut vault, &rules(), &ctx(1010, "s2"), &request);
+    let result = plan(&mut unit, &mut vault, &rules(), &at(1010, "s2"), &request);
     assert!(result.is_err(), "plan() replaced a whole zone");
 }
 
@@ -213,7 +208,7 @@ fn a_snapshot_without_the_target_zone_does_not_become_the_original() {
         &mut unit,
         &mut vault,
         &rules(),
-        &ctx(1000, "s1"),
+        &at(1000, "s1"),
         &lights_on(),
     );
     assert_eq!(error(first), Refusal::NoZone(LIGHTS));
@@ -222,54 +217,20 @@ fn a_snapshot_without_the_target_zone_does_not_become_the_original() {
         &mut unit,
         &mut vault,
         &rules(),
-        &ctx(1001, "s2"),
+        &at(1001, "s2"),
         &lights_on(),
     )
     .unwrap();
-    go(&mut unit, &mut vault, &rules(), &ctx(1010, "s3"), &good).unwrap();
-    let restore = restore_plans(&mut unit, &mut vault, &rules(), &ctx(1020, "s4"), None).unwrap();
+    go(&mut unit, &mut vault, &rules(), &at(1010, "s3"), &good).unwrap();
+    let restore = restore_plans(&mut unit, &mut vault, &rules(), &at(1020, "s4"), None).unwrap();
     assert_eq!(restore.plans.len(), 1, "no way back to the first value");
 }
 
 #[test]
 fn a_zone_that_appears_after_the_write_is_reported() {
-    struct Grows(FakeUnit);
-    impl Unit for Grows {
-        fn identify(&mut self) -> Result<UnitId, LinkLost> {
-            self.0.identify()
-        }
-        fn zones(&self) -> Vec<ZoneId> {
-            self.0.zones()
-        }
-        fn read(&mut self, zone: ZoneId) -> Result<ZoneRead, LinkLost> {
-            self.0.read(zone)
-        }
-        fn faults(&mut self) -> FaultList {
-            self.0.faults()
-        }
-        fn conditions(&mut self) -> Result<Conditions, LinkLost> {
-            self.0.conditions()
-        }
-    }
-    impl WritableUnit for Grows {
-        fn unlock(&mut self) -> Result<WriteAnswer, LinkLost> {
-            self.0.unlock()
-        }
-        fn write(&mut self, zone: ZoneId, bytes: &[u8]) -> Result<WriteAnswer, LinkLost> {
-            self.0.set(0x2999, &[1]);
-            self.0.write(zone, bytes)
-        }
-    }
-    let (unit, mut vault, plan, typed) = planned();
-    let context = ctx(1010, "s2");
-    let result = apply(
-        &mut Grows(unit),
-        &mut vault,
-        &rules(),
-        &context,
-        &plan,
-        &typed,
-    );
+    let (mut unit, mut vault, plan, _) = planned();
+    unit.on_write = OnWrite::AlsoChange(0x2999);
+    let result = go(&mut unit, &mut vault, &rules(), &at(1010, "s2"), &plan);
     let text = error(result).to_string();
     assert!(text.contains("2999"), "{text}");
 }
@@ -280,7 +241,7 @@ fn a_zone_that_appears_after_the_write_is_reported() {
 fn unanswered() -> (FakeUnit, FakeVault) {
     let (mut unit, mut vault, plan, _) = planned();
     unit.fail_at = Some((18, When::After));
-    assert!(go(&mut unit, &mut vault, &rules(), &ctx(1010, "s2"), &plan).is_err());
+    assert!(go(&mut unit, &mut vault, &rules(), &at(1010, "s2"), &plan).is_err());
     unit.reconnect();
     assert!(unit.holds(LIGHTS, &LIGHTS_ON));
     (unit, vault)
@@ -326,7 +287,7 @@ fn follow_the_advice(after: fn(&mut FakeUnit)) -> Result<Option<Outcome>, Failur
     };
     assert!(outcome.to_string().contains("run recover again and name"));
     let accepted = outcome.changed.into_iter().collect();
-    recover(&mut unit, &mut vault, &rules(), &ctx(1030, "u"), &accepted)
+    recover(&mut unit, &mut vault, &rules(), &at(1030, "u"), &accepted)
 }
 
 #[test]
@@ -350,37 +311,10 @@ fn the_advice_to_accept_a_neighbour_works_when_it_no_longer_answers() {
 
 #[test]
 fn a_neighbour_changed_by_a_write_that_missed_its_target_comes_with_a_way_back() {
-    struct Misses(FakeUnit);
-    impl Unit for Misses {
-        fn identify(&mut self) -> Result<UnitId, LinkLost> {
-            self.0.identify()
-        }
-        fn zones(&self) -> Vec<ZoneId> {
-            self.0.zones()
-        }
-        fn read(&mut self, zone: ZoneId) -> Result<ZoneRead, LinkLost> {
-            self.0.read(zone)
-        }
-        fn faults(&mut self) -> FaultList {
-            self.0.faults()
-        }
-        fn conditions(&mut self) -> Result<Conditions, LinkLost> {
-            self.0.conditions()
-        }
-    }
-    impl WritableUnit for Misses {
-        fn unlock(&mut self) -> Result<WriteAnswer, LinkLost> {
-            self.0.unlock()
-        }
-        fn write(&mut self, _: ZoneId, bytes: &[u8]) -> Result<WriteAnswer, LinkLost> {
-            self.0.write(WINDOWS, bytes)
-        }
-    }
-    let (unit, mut vault, plan, typed) = planned();
-    let mut unit = Misses(unit);
-    let context = ctx(1010, "s2");
-    let result = apply(&mut unit, &mut vault, &rules(), &context, &plan, &typed);
-    assert!(unit.0.holds(WINDOWS, &LIGHTS_ON));
+    let (mut unit, mut vault, plan, _) = planned();
+    unit.on_write = OnWrite::Miss(WINDOWS);
+    let result = go(&mut unit, &mut vault, &rules(), &at(1010, "s2"), &plan);
+    assert!(unit.holds(WINDOWS, &LIGHTS_ON));
     let text = error(result).to_string();
     assert!(text.contains("2101"), "{text}");
     assert!(text.contains("s2"), "no snapshot to go back to: {text}");
@@ -398,7 +332,7 @@ fn two_units_with_an_empty_serial_number_are_not_taken_for_one() {
         &mut unit,
         &mut vault,
         &rules(),
-        &ctx(1000, "s1"),
+        &at(1000, "s1"),
         &lights_on(),
     );
     assert_eq!(error(result), Refusal::NoSerial);
@@ -419,7 +353,7 @@ fn a_choice_name_that_ends_with_a_space_can_be_typed() {
     let mut unit = FakeUnit::new();
     let mut vault = FakeVault::default();
     let request = change(LIGHTS, "welcome light", "on ");
-    let plan = plan(&mut unit, &mut vault, &spaced, &ctx(1000, "s1"), &request).unwrap();
-    let result = go(&mut unit, &mut vault, &spaced, &ctx(1010, "s2"), &plan);
+    let plan = plan(&mut unit, &mut vault, &spaced, &at(1000, "s1"), &request).unwrap();
+    let result = go(&mut unit, &mut vault, &spaced, &at(1010, "s2"), &plan);
     assert!(result.is_ok(), "{result:?}");
 }

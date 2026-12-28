@@ -1,7 +1,9 @@
 //! Fault codes of exactly one module. There is no scan over all of them: on related cars a scan that
 //! reached the brakes has raised warnings.
 
-use crate::car::{Closed, Config, FAULT_MASK, Memory, ModuleCode, Session, Unread, module_list};
+use crate::car::{
+    Closed, Config, FAULT_MASK, Heard, Memory, ModuleCode, Session, Unread, module_list,
+};
 use crate::common::Source;
 use crate::knowledge::Module;
 use crate::link::Transport;
@@ -38,7 +40,8 @@ pub fn module_faults(
     module_name: &str,
 ) -> Result<ModuleFaults, String> {
     let module = plan_faults(config, module_name)?;
-    ModuleReadings::read(config, Ok(transport), module, &Memory::default()).judged()
+    let memory = Memory::default();
+    ModuleReadings::read(config, Ok(transport), module, &memory).judged(&memory.heard())
 }
 
 /// The list of one module as it was read. What it is worth depends on everything that the command hears, so
@@ -46,7 +49,6 @@ pub fn module_faults(
 pub(super) struct ModuleReadings<'a> {
     config: &'a Config,
     module: &'a Module,
-    memory: Memory,
     readings: Vec<Result<Vec<u8>, Unread>>,
     /// `None` when the module could not be asked at all.
     closed: Option<Closed>,
@@ -73,15 +75,14 @@ impl<'a> ModuleReadings<'a> {
         ModuleReadings {
             config,
             module,
-            memory: memory.clone(),
             readings,
             closed,
         }
     }
 
-    /// What it says by now. An error means that nothing at all is known.
-    pub fn judged(&self) -> Result<ModuleFaults, String> {
-        let list = module_list(&self.readings, &self.memory.heard().strays, self.module.rx);
+    /// What it says after everything that was `heard`. An error means that nothing at all is known.
+    pub fn judged(&self, heard: &Heard) -> Result<ModuleFaults, String> {
+        let list = module_list(&self.readings, &heard.strays, self.module.rx);
         let closed = self.closed.as_ref();
         if let Some(unread) = list.failed {
             let Some(closed) = closed else {

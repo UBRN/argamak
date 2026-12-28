@@ -7,7 +7,10 @@ use argamak::car::Config;
 use argamak::common::Source;
 use argamak::link::{Line, Transport};
 use argamak::read::{self, About, FullRead};
-use common::late::{Late, Times, count, when};
+use common::ivi::f080;
+use common::late::{
+    LIST, Late, NONE, NONE_PENDING, NONE_PERMANENT, P0171, Times, count, end, when,
+};
 use common::{car, psa, scratch};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -16,16 +19,7 @@ use std::time::Duration;
 
 const ENGINE: &str = "7E8 06 41 00 9E 3E 80 01 00";
 const BOTH: &str = "7E8 06 41 00 9E 3E 80 01 00\r7E9 06 41 00 80 00 00 00 00";
-const NONE: &str = "7E8 02 43 00 00 00 00 00 00";
-const P0171: &str = "7E8 04 43 01 01 71 00 00 00";
-const NONE_PENDING: &str = "7E8 02 47 00 00 00 00 00 00";
-const NONE_PERMANENT: &str = "7E8 02 4A 00 00 00 00 00 00";
-const LIST: &str = "190209";
 const LISTS: [&str; 3] = ["stored", "pending", "permanent"];
-
-fn end(text: &str) -> String {
-    format!("{text}\r\r>")
-}
 
 fn value(found: &impl Serialize) -> Value {
     serde_json::to_value(found).unwrap()
@@ -634,18 +628,6 @@ fn a_full_reading_keeps_only_the_bytes_of_a_value_without_its_scale() {
 }
 
 // ---- what kind of module it is --------------------------------------------------------------------
-
-/// F080 of the multimedia unit, with its supplier and its variant.
-fn f080(supplier: &str, variant: &str) -> String {
-    let text =
-        format!("62 F0 80 99 99 99 99 80 {supplier} 99 99 99 99 80 00 01 FF FF 00 01 {variant}");
-    let data: Vec<&str> = text.split(' ').collect();
-    let mut lines = vec![format!("664 10 {:02X} {}", data.len(), data[..6].join(" "))];
-    for (index, chunk) in data[6..].chunks(7).enumerate() {
-        lines.push(format!("664 2{} {}", index + 1, chunk.join(" ")));
-    }
-    lines.join("\r")
-}
 
 const COLOUR: &str = "664 04 62 A0 01 01 00 00 00";
 const MIRRORING: &str = "664 04 62 A0 02 01 00 00 00";

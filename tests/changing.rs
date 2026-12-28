@@ -46,7 +46,7 @@ impl Garage {
     }
 
     /// The same store with a parked car that `spoil` has told to misbehave, and what is sent to it.
-    fn spoiled(&self, spoil: Spoil) -> (Workshop, Log) {
+    fn spoiled(&self, spoil: impl Fn(&mut Simulator) + 'static) -> (Workshop, Log) {
         let (memory, log) = (self.memory(), Log::default());
         let seen = log.clone();
         let links = move || {
@@ -117,6 +117,13 @@ const NEW_CODE_AND_RESTART: &str =
     "652 10 0B 59 02 FF 90 03 55\r652 21 08 01 71 00 08 00 00\r\r>ELM327 v1.5";
 const LIST: &str = "190209";
 
+/// Gives these lists of codes one after the other, before anything else that is an answer to that request.
+fn queue_lists(car: &mut Simulator, lists: &[&str]) {
+    for list in lists {
+        car.answer_first(LIST, list);
+    }
+}
+
 /// What a program is told about a change.
 fn told(result: &impl serde::Serialize) -> serde_json::Value {
     serde_json::to_value(result).unwrap()
@@ -152,8 +159,7 @@ fn a_list_of_codes_that_contradicts_itself_is_not_compared() {
 fn new_codes_beside_a_contradiction_are_kept() {
     let garage = Garage::new("doubtful-and-new");
     let (done, _) = with_lists(&garage, |car| {
-        car.answer_first(LIST, ONE_CODE);
-        car.answer_first(LIST, ONE_CODE);
+        queue_lists(car, &[ONE_CODE, ONE_CODE]);
         car.answer(LIST, NEW_AND_CONTRADICTION);
     });
     let done = done.unwrap();
@@ -170,8 +176,7 @@ fn codes_without_a_list_from_before_the_change_may_be_new() {
             match before {
                 REFUSED => |car: &mut Simulator| car.answer_first(LIST, REFUSED),
                 _ => |car: &mut Simulator| {
-                    car.answer_first(LIST, CONTRADICTION);
-                    car.answer_first(LIST, CONTRADICTION);
+                    queue_lists(car, &[CONTRADICTION, CONTRADICTION]);
                 },
             },
         );
@@ -199,8 +204,7 @@ fn where_no_code_is_none_is_new() {
 fn a_list_that_is_refused_after_the_change_is_not_an_empty_one() {
     let garage = Garage::new("refused-after");
     let (done, _) = with_lists(&garage, |car| {
-        car.answer_first(LIST, ONE_CODE);
-        car.answer_first(LIST, ONE_CODE);
+        queue_lists(car, &[ONE_CODE, ONE_CODE]);
         car.answer(LIST, REFUSED);
     });
     let done = done.unwrap();
@@ -213,9 +217,7 @@ fn a_list_that_is_refused_after_the_change_is_not_an_empty_one() {
 fn a_code_that_was_seen_once_after_the_change_is_told() {
     let garage = Garage::new("seen-once");
     let (done, log) = with_lists(&garage, |car| {
-        for list in [ONE_CODE, ONE_CODE, NEW_CODE, ONE_CODE] {
-            car.answer_first(LIST, list);
-        }
+        queue_lists(car, &[ONE_CODE, ONE_CODE, NEW_CODE, ONE_CODE]);
     });
     let done = done.unwrap();
     assert_eq!(times(&log, LIST), 5);
@@ -229,9 +231,7 @@ fn a_code_that_was_seen_once_after_the_change_is_told() {
 fn one_good_looking_list_after_the_change_is_not_enough() {
     let garage = Garage::new("lost-once");
     let (done, _) = with_lists(&garage, |car| {
-        for list in [NO_CODE, NO_CODE, NO_CODE, NEW_CODE, NEW_CODE] {
-            car.answer_first(LIST, list);
-        }
+        queue_lists(car, &[NO_CODE, NO_CODE, NO_CODE, NEW_CODE, NEW_CODE]);
     });
     let new = done.unwrap().codes.new_fault_codes.unwrap();
     assert_eq!(new, ["P0171-00", "B1003-55"]);
@@ -241,9 +241,7 @@ fn one_good_looking_list_after_the_change_is_not_enough() {
 fn a_connection_lost_between_two_readings_keeps_the_change_open_and_the_code() {
     let garage = Garage::new("lost-between");
     let (done, log) = with_lists(&garage, |car| {
-        for list in [ONE_CODE, ONE_CODE, NEW_CODE_AND_RESTART] {
-            car.answer_first(LIST, list);
-        }
+        queue_lists(car, &[ONE_CODE, ONE_CODE, NEW_CODE_AND_RESTART]);
     });
     let error = done.unwrap_err();
     assert!(
@@ -280,9 +278,7 @@ fn a_list_that_comes_late_is_not_left_out() {
     let garage = Garage::new("late-list");
     let (done, _) = with_lists(&garage, |car| {
         let late = format!("{ONE_CODE}\r\r>{NEW_CODE}");
-        for list in [ONE_CODE, ONE_CODE, ONE_CODE, &late] {
-            car.answer_first(LIST, list);
-        }
+        queue_lists(car, &[ONE_CODE, ONE_CODE, ONE_CODE, &late]);
     });
     let error = done.unwrap_err();
     assert!(
@@ -297,9 +293,7 @@ fn a_connection_lost_behind_the_lists_is_no_reason_to_call_them_clean() {
     let garage = Garage::new("late-value");
     let (done, _) = with_lists(&garage, |car| {
         let late = format!("{NO_CODE}\r\r>652 04 62 23 27 01 00 00 00");
-        for list in [NO_CODE, NO_CODE, NO_CODE, &late] {
-            car.answer_first(LIST, list);
-        }
+        queue_lists(car, &[NO_CODE, NO_CODE, NO_CODE, &late]);
     });
     let error = done.unwrap_err();
     assert!(error.contains("Not everything was compared"), "{error}");
@@ -401,25 +395,19 @@ fn a_restore_stops_when_the_codes_after_a_step_are_not_known() {
         // refused before the first step, which takes one reading, and given after it
         (
             |car| {
-                for list in [ONE_CODE, ONE_CODE, REFUSED] {
-                    car.answer_first(LIST, list);
-                }
+                queue_lists(car, &[ONE_CODE, ONE_CODE, REFUSED]);
             },
             "before the change",
         ),
         (
             |car| {
-                for list in [ONE_CODE, ONE_CODE, ONE_CODE, ONE_CODE, NEW_CODE] {
-                    car.answer_first(LIST, list);
-                }
+                queue_lists(car, &[ONE_CODE, ONE_CODE, ONE_CODE, ONE_CODE, NEW_CODE]);
             },
             "only one of 3 readings",
         ),
         (
             |car| {
-                for list in [ONE_CODE, ONE_CODE, ONE_CODE, ONE_CODE] {
-                    car.answer_first(LIST, list);
-                }
+                queue_lists(car, &[ONE_CODE, ONE_CODE, ONE_CODE, ONE_CODE]);
                 car.answer(LIST, NEW_AND_CONTRADICTION);
             },
             "does not report",
@@ -466,14 +454,10 @@ fn recover_says_when_the_codes_are_not_known() {
     for (before, now, why) in cases {
         let garage = Garage::new("recover-unknown");
         let plan = garage.open().plan("bsi", &light("on")).unwrap();
-        let (memory, spoil) = (garage.memory(), before);
-        let links = move || {
-            let mut car = Simulator::with_memory(Some(memory.clone()))?.parked();
-            spoil(&mut car);
+        let (mut shop, _) = garage.spoiled(move |car| {
+            before(car);
             car.hang(WRITE_LIGHT);
-            Ok(Box::new(car) as Box<dyn ChangeTransport>)
-        };
-        let mut shop = Workshop::with_links(garage.config(), &garage.0, Box::new(links)).unwrap();
+        });
         shop.apply(&plan.plan, &mut yes).unwrap_err();
         drop(shop);
         let settled = recover(&mut garage.spoiled(now).0).unwrap();
@@ -927,16 +911,7 @@ fn after_an_unclear_answer_nothing_more_is_sent() {
         for command in ["2703", WRITE_LIGHT] {
             let garage = Garage::new("unclear");
             let plan = garage.open().plan("bsi", &light("on")).unwrap();
-            let (memory, log) = (garage.memory(), Log::default());
-            let seen = log.clone();
-            let links = move || {
-                let mut car = Simulator::with_memory(Some(memory.clone()))?.parked();
-                car.log_into(seen.clone());
-                car.answer(command, reply);
-                Ok(Box::new(car) as Box<dyn ChangeTransport>)
-            };
-            let mut shop =
-                Workshop::with_links(garage.config(), &garage.0, Box::new(links)).unwrap();
+            let (mut shop, log) = garage.spoiled(move |car| car.answer(command, reply));
             shop.apply(&plan.plan, &mut yes).unwrap_err();
             let sent = log.lock().unwrap();
             assert_eq!(sent.last().unwrap(), command, "{reply}");
@@ -985,9 +960,7 @@ fn what_recover_found_out_about_the_codes_stays_when_a_person_closes_the_change(
     let garage = Garage::new("third-value-codes");
     third_value(&garage);
     let (mut shop, _) = garage.spoiled(|car| {
-        for list in [NEW_CODE, ONE_CODE, ONE_CODE] {
-            car.answer_first(LIST, list);
-        }
+        queue_lists(car, &[NEW_CODE, ONE_CODE, ONE_CODE]);
     });
     let word = "close zone 2353 as unknown";
     let error = shop
@@ -1032,13 +1005,8 @@ fn long_light(last: &str) -> String {
 fn a_zone_of_another_length_is_not_put_back() {
     let garage = Garage::new("other-length");
     let answering = |last: &'static str| {
-        let memory = garage.memory();
-        let links = move || {
-            let mut car = Simulator::with_memory(Some(memory.clone()))?.parked();
-            car.answer("222327", &long_light(last));
-            Ok(Box::new(car) as Box<dyn ChangeTransport>)
-        };
-        Workshop::with_links(garage.config(), &garage.0, Box::new(links)).unwrap()
+        let (shop, _) = garage.spoiled(move |car| car.answer("222327", &long_light(last)));
+        shop
     };
     let speed = change(0x237A, "auto_lock_speed", "30");
     let snapshot = answering("00").plan("bsi", &speed).unwrap().snapshot;

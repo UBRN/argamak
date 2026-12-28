@@ -175,15 +175,13 @@ pub(super) fn read_zones_in(
         };
         let raw = opened.session.read(did);
         let reading = present(opened.module, zone, raw, show_identity);
-        let length = serde_json::to_string(&reading).map_or(0, |text| text.len());
-        characters = length.saturating_add(characters);
-        let full = opened
-            .limit
-            .characters
-            .is_some_and(|most| characters > most);
-        if full && !zones.is_empty() {
-            rest = Some((did, "one result holds no more"));
-            break;
+        if let Some(most) = opened.limit.characters {
+            let length = serde_json::to_string(&reading).map_or(0, |text| text.len());
+            characters = length.saturating_add(characters);
+            if characters > most && !zones.is_empty() {
+                rest = Some((did, "one result holds no more"));
+                break;
+            }
         }
         zones.push(reading);
     }

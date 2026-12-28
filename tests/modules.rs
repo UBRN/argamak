@@ -9,25 +9,11 @@ use argamak::knowledge;
 use argamak::knowledge::definitions::zone_file;
 use argamak::link::sim::Simulator;
 use argamak::read;
+use common::ivi::{f080, two_backups};
 use common::{car, config, fixtures, logged, psa, scratch, with_session};
 
 fn volvo() -> Config {
     config("volvo-spa", None)
-}
-
-/// F080 of 22 bytes with a supplier in bytes 6-7 and a variant in 19-22.
-fn f080(supplier: &str, variant: &str) -> String {
-    let start = "99 99 99 99 80";
-    let middle = "99 99 99 99 80 00 01 FF FF 00 01";
-    let data: Vec<String> = format!("62 F0 80 {start} {supplier} {middle} {variant}")
-        .split(' ')
-        .map(str::to_owned)
-        .collect();
-    let mut lines = vec![format!("664 10 {:02X} {}", data.len(), data[..6].join(" "))];
-    for (index, chunk) in data[6..].chunks(7).enumerate() {
-        lines.push(format!("664 2{} {}", index + 1, chunk.join(" ")));
-    }
-    lines.join("\r")
 }
 
 fn zones(config: &Config, car: Box<Simulator>, zone: Option<&str>) -> Result<read::Zones, String> {
@@ -147,15 +133,7 @@ fn a_zone_of_another_variant_is_not_read() {
 #[test]
 fn a_backup_records_its_definitions_and_diff_uses_them() {
     let dir = scratch("variants");
-    let save = |name: &str, misbehave: &[(&str, &str)]| {
-        let dir = dir.join(name);
-        std::fs::create_dir(&dir).unwrap();
-        read::save_backup(&psa(), car(misbehave), "ivi", &dir)
-            .unwrap()
-            .file
-    };
-    let first = save("a", &[]);
-    let second = save("b", &[("22A001", "664 04 62 A0 01 02 00 00 00")]);
+    let [first, second] = two_backups(&dir);
     let text = std::fs::read_to_string(&first).unwrap();
     assert!(text.contains("\"definitions\": \"RCC\""), "{text}");
     let diff = read::diff(&first, &second, Some(&fixtures())).unwrap();

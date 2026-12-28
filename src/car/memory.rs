@@ -27,6 +27,11 @@ impl Memory {
         self.lock().clone()
     }
 
+    /// The control units that were heard until now.
+    pub fn units(&self) -> BTreeSet<CanId> {
+        self.lock().units.clone()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Heard> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

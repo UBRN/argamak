@@ -20,7 +20,7 @@ use crate::car::{Config, Heard, Memory};
 use crate::common::{ZoneId, now, utc};
 use crate::knowledge::Module;
 use crate::knowledge::definitions::is_identification;
-use crate::link::Reused;
+use crate::link::{Reused, Transport};
 use file::{FORMAT, ModuleRead, Part};
 use standard::Standard;
 use talk::Talk;
@@ -41,24 +41,8 @@ pub fn full_read(
     reading.save()?;
     // One connection is used to the end, unless a step leaves it uncertain.
     let link = Reused::default();
-    let mut question = None;
-    let mut state = status_in(config, link.next(&mut *open)?, &memory, &mut question);
-    let no_unit = |state: &Result<Status, String>| {
-        state
-            .as_ref()
-            .map_or(true, |state| state.control_units.is_empty())
-    };
-    // Everything hangs on this answer, so one that got lost is asked for once more. It is one question all
-    // the same, with one limit.
-    if no_unit(&state)
-        && question.is_none_or(|begun| begun.is_open())
-        && let Ok(link) = link.next(&mut *open)
-    {
-        let second = status_in(config, link, &memory, &mut question);
-        if state.is_err() || !no_unit(&second) {
-            state = second;
-        }
-    }
+    let mut next = || link.next(&mut *open);
+    let state = first_state(config, next()?, &mut next, &memory);
     let answers = !no_unit(&state);
     let silent = match &state {
         Ok(state) => state.car_reason.clone(),
@@ -78,7 +62,6 @@ pub fn full_read(
         joined(missing.into_iter().flatten().cloned())
     });
     reading.save()?;
-    let mut next = || link.next(&mut *open);
     if answers {
         reading.lists.read(&mut next);
         reading.save()?;
@@ -97,6 +80,33 @@ pub fn full_read(
     reading.full.finished = true;
     reading.save()?;
     Ok(reading.full)
+}
+
+fn no_unit(state: &Result<Status, String>) -> bool {
+    let units = state.as_ref().map(|state| &state.control_units);
+    units.map_or(true, Vec::is_empty)
+}
+
+/// The adapter and who answers the first question. Everything hangs on that answer, so one that got lost is
+/// asked for once more. It is one question all the same, with one limit.
+fn first_state(
+    config: &Config,
+    link: Box<dyn Transport>,
+    open: Open,
+    memory: &Memory,
+) -> Result<Status, String> {
+    let mut question = None;
+    let first = status_in(config, link, memory, &mut question);
+    if no_unit(&first)
+        && question.is_none_or(|begun| begun.is_open())
+        && let Ok(link) = open()
+    {
+        let second = status_in(config, link, memory, &mut question);
+        if first.is_err() || !no_unit(&second) {
+            return second;
+        }
+    }
+    first
 }
 
 /// A reading that goes on. What was heard last can change what an earlier part is worth, so everything is
@@ -155,7 +165,7 @@ impl<'a> Reading<'a> {
 
     fn save(&mut self) -> Result<(), String> {
         let heard = self.memory.heard();
-        self.full.judge_lists(&self.lists);
+        self.full.judge_lists(&self.lists, &heard);
         self.standard.judge(&mut self.full, &heard);
         for (read, (module, codes)) in self.full.modules.iter_mut().zip(&self.modules) {
             read.judge(module, codes.as_ref(), &heard);
@@ -170,8 +180,8 @@ fn joined(reasons: impl Iterator<Item = String>) -> Option<String> {
 }
 
 impl FullRead {
-    fn judge_lists(&mut self, lists: &Lists) {
-        self.faults = Part::new(lists.judged(), |found: &Faults| {
+    fn judge_lists(&mut self, lists: &Lists, heard: &Heard) {
+        self.faults = Part::new(lists.judged(heard), |found: &Faults| {
             let lists = [
                 ("stored", &found.stored),
                 ("pending", &found.pending),
@@ -202,7 +212,7 @@ impl ModuleRead {
             missing_identification,
         );
         if let Some(codes) = codes {
-            self.faults = Part::new(codes.judged(), |found: &ModuleFaults| {
+            self.faults = Part::new(codes.judged(heard), |found: &ModuleFaults| {
                 joined(found.reason.iter().chain(&found.cleanup).cloned())
             });
         }

@@ -1,6 +1,6 @@
 //! Settles a change that was left open: by reading the unit, or, when that can prove nothing any more, by a person's word.
 
-use super::apply::{compare_faults, compare_rest, read_back, record};
+use super::apply::{compare_rest, read_back, record};
 use super::snapshot::{identify, load, same_unit};
 use super::{
     Context, Failure, FaultList, Holds, Outcome, Refusal, Rules, Sent, Unit, Vault, VaultError,
@@ -53,7 +53,6 @@ pub fn recover(
             let known = unit.zones();
             outcome.not_compared = known.iter().filter(|zone| !zones.contains(zone)).count();
             read.and_then(|()| compare_rest(unit, before, zones, rules, accepted, &mut outcome))
-                .and_then(|()| compare_faults(unit, &mut outcome))
         }
         Err(_) => read,
     };

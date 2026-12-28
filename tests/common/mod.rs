@@ -3,6 +3,7 @@
 
 #![allow(dead_code)] // each test program uses a part of it
 
+pub mod ivi;
 pub mod late;
 
 use argamak::car::Config;

@@ -8,6 +8,19 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Lists of the engine unit: no stored, pending or permanent code, and one stored code.
+pub const NONE: &str = "7E8 02 43 00 00 00 00 00 00";
+pub const NONE_PENDING: &str = "7E8 02 47 00 00 00 00 00 00";
+pub const NONE_PERMANENT: &str = "7E8 02 4A 00 00 00 00 00 00";
+pub const P0171: &str = "7E8 04 43 01 01 71 00 00 00";
+/// The request for the list of one module.
+pub const LIST: &str = "190209";
+
+/// The whole text up to the prompt, as [`Late::answer`] needs it.
+pub fn end(text: &str) -> String {
+    format!("{text}\r\r>")
+}
+
 /// What was sent, and when.
 pub type Times = Arc<Mutex<Vec<(Duration, String)>>>;
 

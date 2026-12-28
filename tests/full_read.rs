@@ -246,6 +246,16 @@ fn a_silent_car_is_asked_twice_and_never_for_its_number() {
     assert_eq!(requests.collect::<Vec<_>>(), ["1 0100", "1 0100"]);
 }
 
+/// Reads a car that gives this answer the first time, on its first connection.
+fn read_with_one_bad(request: &str, reply: &str) -> Value {
+    let mut first = car(&[]);
+    first.answer_first(request, reply);
+    let mut first = Some(first);
+    let mut open = || Ok(first.take().unwrap_or_else(|| car(&[])) as Box<dyn Transport>);
+    let full = read::full_read(&psa(), &[], &mut open, &mut |_| Ok(())).unwrap();
+    serde_json::to_value(&full).unwrap()
+}
+
 /// One lost frame must not cost a whole part.
 #[test]
 fn a_list_that_came_damaged_is_asked_for_once_more() {
@@ -256,16 +266,7 @@ fn a_list_that_came_damaged_is_asked_for_once_more() {
         ("0120", "STOPPED"),
         ("020000", "7E8 03 7F 02 78 00 00 00 00"),
     ] {
-        let mut first = Some(());
-        let mut open = || {
-            let mut link = car(&[]);
-            if first.take().is_some() {
-                link.answer_first(request, reply);
-            }
-            Ok(link as Box<dyn Transport>)
-        };
-        let full = read::full_read(&psa(), &[], &mut open, &mut |_| Ok(())).unwrap();
-        let full = serde_json::to_value(&full).unwrap();
+        let full = read_with_one_bad(request, reply);
         for part in [
             "adapter",
             "faults",
@@ -291,16 +292,7 @@ fn a_list_that_came_damaged_is_asked_for_once_more() {
 
 #[test]
 fn one_bad_answer_does_not_cost_all_lists_of_codes() {
-    let mut first = Some(());
-    let mut open = || {
-        let mut link = car(&[]);
-        if first.take().is_some() {
-            link.answer_first("03", "STOPPED");
-        }
-        Ok(link as Box<dyn Transport>)
-    };
-    let full = read::full_read(&psa(), &[], &mut open, &mut |_| Ok(())).unwrap();
-    let full = serde_json::to_value(&full).unwrap();
+    let full = read_with_one_bad("03", "STOPPED");
     assert_eq!(
         full["faults"]["state"], "whole",
         "{}",

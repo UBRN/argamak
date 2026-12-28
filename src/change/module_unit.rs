@@ -111,11 +111,6 @@ impl<'a> ModuleUnit<'a> {
     pub fn close(self) -> (Closed, Readings) {
         (self.session.leave(), self.codes)
     }
-
-    fn engine_value(&mut self, pid: u8) -> Result<Option<Vec<u8>>, LinkLost> {
-        let value = self.session.engine_value(pid);
-        unless_uncertain(value)
-    }
 }
 
 fn lost(error: impl ToString) -> LinkLost {
@@ -188,8 +183,8 @@ impl Unit for ModuleUnit<'_> {
 
     fn conditions(&mut self) -> Result<Conditions, LinkLost> {
         let volts = unless_uncertain(self.session.voltage())?;
-        let speed = self.engine_value(VEHICLE_SPEED)?;
-        let revolutions = self.engine_value(ENGINE_SPEED)?;
+        let speed = unless_uncertain(self.session.engine_value(VEHICLE_SPEED))?;
+        let revolutions = unless_uncertain(self.session.engine_value(ENGINE_SPEED))?;
         Ok(Conditions {
             millivolts: volts.map(|volts| (volts * 1000.0).round() as u32),
             speed_kmh: speed.and_then(|data| match data[..] {

@@ -7,22 +7,14 @@ use argamak::common::Source;
 use argamak::link::sim::Simulator;
 use argamak::link::{Line, Transport};
 use argamak::read::{self, Faults};
-use common::late::{Late, Times, count, when};
+use common::late::{
+    LIST, Late, NONE, NONE_PENDING, NONE_PERMANENT, P0171, Times, count, end, when,
+};
 use common::{car, config, logged, psa, times};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io;
 use std::time::Duration;
-
-const NONE: &str = "7E8 02 43 00 00 00 00 00 00";
-const P0171: &str = "7E8 04 43 01 01 71 00 00 00";
-const NONE_PENDING: &str = "7E8 02 47 00 00 00 00 00 00";
-const NONE_PERMANENT: &str = "7E8 02 4A 00 00 00 00 00 00";
-const LIST: &str = "190209";
-
-fn end(text: &str) -> String {
-    format!("{text}\r\r>")
-}
 
 fn value(found: &impl Serialize) -> Value {
     serde_json::to_value(found).unwrap()

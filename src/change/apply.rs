@@ -50,9 +50,8 @@ pub fn apply(
     // Both readings used one list of zones, so a zone that only the second one has is a surprise.
     let zones = before.zones.keys().copied().chain(unit.zones()).collect();
     let nothing = BTreeSet::new();
-    let read = read
-        .and_then(|()| compare_rest(unit, &before, zones, rules, &nothing, &mut outcome))
-        .and_then(|()| compare_faults(unit, &mut outcome));
+    let read =
+        read.and_then(|()| compare_rest(unit, &before, zones, rules, &nothing, &mut outcome));
     outcome.lost = read.err();
     record(vault, outcome, &[ChangeState::Verified])
 }
@@ -178,7 +177,7 @@ pub(super) fn read_back(
     Ok(())
 }
 
-/// Compares `zones` except the changed one with the snapshot.
+/// Compares `zones` except the changed one with the snapshot, and then the fault codes with those from before.
 pub(super) fn compare_rest(
     unit: &mut dyn Unit,
     before: &Snapshot,
@@ -198,11 +197,6 @@ pub(super) fn compare_rest(
             Difference::Unexpected => outcome.changed.push(zone),
         }
     }
-    Ok(())
-}
-
-/// Reads the fault codes and compares them with those from before.
-pub(super) fn compare_faults(unit: &mut dyn Unit, outcome: &mut Outcome) -> Result<(), LinkLost> {
     let now = unit.faults();
     outcome.compare_faults(&now);
     now.lost.map_or(Ok(()), Err)

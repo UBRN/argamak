@@ -7,7 +7,7 @@ use super::live::{Sampled, sample};
 use super::module_faults::{ModuleReadings, each_once};
 use super::status::status_in;
 use super::{Identified, Status, plan_faults, plan_identify};
-use crate::car::{Config, Memory, Stray};
+use crate::car::{Config, Heard, Memory};
 use crate::common::Source;
 use crate::knowledge::definitions::data_looks_like_identity;
 use crate::knowledge::{Module, VARIANT_IDENTIFIER};
@@ -132,14 +132,14 @@ pub fn test_report(
     let modules: Vec<Named> = modules.collect();
     // Judged after everything, because a code can come late, also while something else is read.
     let mut checks = first.checks;
-    match lists.judged() {
+    let heard = memory.heard();
+    match lists.judged(&heard) {
         Ok(found) => checks.extend(fault_lists(found)),
         Err(reason) if first.answers => checks.push(check("fault codes", Err(reason))),
         Err(_) => {}
     }
-    checks.extend(live.into_iter().flat_map(live_values));
-    let strays = memory.heard().strays;
-    checks.extend(modules.into_iter().flat_map(|one| one.checks(&strays)));
+    checks.extend(live.into_iter().flat_map(|live| live_values(live, &heard)));
+    checks.extend(modules.into_iter().flat_map(|one| one.checks(&heard)));
     Ok(TestReport {
         source: first.source,
         version: env!("CARGO_PKG_VERSION"),
@@ -214,15 +214,15 @@ impl<'a> Named<'a> {
         }
     }
 
-    fn checks(self, strays: &[Stray]) -> Vec<Check> {
+    fn checks(self, heard: &Heard) -> Vec<Check> {
         let name = &self.module.name;
         let kind = self.kind.map(|kind| {
             let mut found = kind?;
-            found.take_back(strays, self.module);
-            kind_of(found, name)
+            found.take_back(&heard.strays, self.module);
+            with_session(kind_shown(&found, name), found.session, found.cleanup)
         });
         let kind = kind.map(|kind| check(&format!("module {name}"), kind));
-        let codes = self.codes.map(|codes| gives_codes(&codes));
+        let codes = self.codes.map(|codes| gives_codes(&codes, heard));
         let codes = codes.map(|codes| check(&format!("module {name} fault codes"), codes));
         kind.into_iter().chain(codes).collect()
     }
@@ -277,9 +277,9 @@ fn with_seen(reason: Option<String>, seen_once: usize) -> String {
 }
 
 /// Which live values the car gives. Those it says it does not have are left out.
-fn live_values(sampled: Result<Sampled, String>) -> Vec<Check> {
+fn live_values(sampled: Result<Sampled, String>, heard: &Heard) -> Vec<Check> {
     let found = match sampled {
-        Ok(sampled) => sampled.judged(),
+        Ok(sampled) => sampled.judged(heard),
         Err(reason) => return vec![check("live values", Err(reason))],
     };
     let offered = found
@@ -298,8 +298,8 @@ fn live_values(sampled: Result<Sampled, String>) -> Vec<Check> {
 }
 
 /// Whether a module gives its fault codes.
-fn gives_codes(codes: &ModuleReadings) -> Result<String, String> {
-    let found = codes.judged()?;
+fn gives_codes(codes: &ModuleReadings, heard: &Heard) -> Result<String, String> {
+    let found = codes.judged(heard)?;
     // One fault may have come in two states.
     let seen_once: BTreeSet<&String> = found.seen_once.iter().map(|one| &one.code).collect();
     let seen_once = seen_once.len();
@@ -324,32 +324,24 @@ fn with_session(
 }
 
 /// What a module says it is.
-fn kind_of(mut found: Identified, name: &str) -> Result<String, String> {
-    let (session, cleanup) = (found.session, found.cleanup.take());
-    with_session(kind_shown(found, name), session, cleanup)
-}
-
-fn kind_shown(found: Identified, name: &str) -> Result<String, String> {
-    if let Some(variant) = found.variant {
+fn kind_shown(found: &Identified, name: &str) -> Result<String, String> {
+    if let Some(variant) = &found.variant {
         return Ok(format!("identified as {variant}"));
     }
     let id = format!("{VARIANT_IDENTIFIER:04X}");
     let answered = found.identifiers.iter().filter(|one| one.ok).count();
-    match found.variant_reason {
+    match &found.variant_reason {
         // The full reason holds the bytes, and nobody knows what an unknown unit puts there.
         Some(_) if found.identifiers.iter().any(|one| one.id == id && one.ok) => Err(format!(
             "not identified: {id} was read, but it matches no known kind. `argamak identify {name}` \
              shows its bytes"
         )),
         Some(reason) => Err(format!("not identified: {reason}")),
-        None if answered == 0 => Err(format!(
-            "gave none of its identification{}",
-            missing(&found)
-        )),
+        None if answered == 0 => Err(format!("gave none of its identification{}", missing(found))),
         None => Ok(format!(
             "gave {answered} of {} identification values{}",
             found.identifiers.len(),
-            missing(&found)
+            missing(found)
         )),
     }
 }

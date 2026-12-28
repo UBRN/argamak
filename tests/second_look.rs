@@ -6,26 +6,18 @@ mod common;
 use argamak::common::Source;
 use argamak::link::{Line, Transport};
 use argamak::read;
-use common::late::{Late, Times, count, when};
+use common::late::{
+    LIST, Late, NONE, NONE_PENDING, NONE_PERMANENT, P0171, Times, count, end, when,
+};
 use common::{car, config, psa};
 use serde_json::{Value, json};
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const LIST: &str = "190209";
-const NONE: &str = "7E8 02 43 00 00 00 00 00 00";
-const NONE_PENDING: &str = "7E8 02 47 00 00 00 00 00 00";
-const NONE_PERMANENT: &str = "7E8 02 4A 00 00 00 00 00 00";
-const P0171: &str = "7E8 04 43 01 01 71 00 00 00";
-
 /// A safety module and one that is not, with the identifiers they answer on.
 const AIRBAG: (&str, &str) = ("airbag", "644");
 const BODY: (&str, &str) = ("bsi", "652");
-
-fn end(text: &str) -> String {
-    format!("{text}\r\r>")
-}
 
 fn none(id: &str) -> String {
     format!("{id} 03 59 02 FF 00 00 00 00")
