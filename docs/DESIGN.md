@@ -131,7 +131,8 @@ list counts only when all of this is true:
   for, and bits that the module says it does not support, makes the list incomplete. So does a module that names one code
   twice in one answer, with two states.
 - **Nothing speaks against it.** Evidence against a list is a code that came, but not in two readings, or out of turn,
-  and anything else the unit sent that cannot be read whole. Two equal readings do not outvote it. There are two exceptions.
+  and anything else the unit sent that cannot be read whole. Two equal readings do not outvote it. An error of the adapter or
+  of the connection behind the last answer counts against all three standard lists. There are two exceptions.
   Damage that can be this same list with one run of characters lost is no evidence. And a fault that two equal readings have
   in one state, and another reading in another state, is given in the state of the two.
 - **The unit counts as many.** A full reading also asks for the warning light, and with it each unit says how many confirmed
@@ -221,7 +222,8 @@ not how often it happens.
 ### Other ways to read
 
 - **Bluetooth LE transport.** Explicit `--ble <name>`. Argamak writes only to a device whose name and services match a
-  known OBD adapter profile. Scanning alone never connects.
+  known OBD adapter profile. Scanning alone never connects. A command that has to connect again takes only the adapter it
+  began with: another one of the same name may be in another car.
 - **The web page** holds the core as WebAssembly and reads on the phone itself ([WEB.md](WEB.md)). It has questions for
   status, fault codes and live values, and none that shows identity data or changes anything; what plans and applies changes
   is not built into it. What it reads is sent nowhere.

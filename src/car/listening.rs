@@ -2,7 +2,7 @@
 //! Nothing that arrived is dropped without a look, also when the connection goes.
 
 use super::command::digits;
-use super::elm::{Elm, MAX_REPLY_BYTES, behind_echo, connection};
+use super::elm::{Elm, MAX_REPLY_BYTES, behind_echo, connection, volts};
 use super::error::{ElmError, failure_line, words_apart};
 use super::frames::lines;
 use super::remains::remains;
@@ -24,7 +24,10 @@ impl<T: Transport + ?Sized> Elm<T> {
     pub(super) fn keep(&mut self, text: &str, during: &[u8], taken: impl Fn(CanId) -> bool) {
         let echo = digits(during);
         let text = lines(text).map(|line| behind_echo(line, &echo).unwrap_or(line));
+        // What an adapter says is no damage. Its yes may have run together with the line of a unit.
+        let text = text.filter(|line| volts(line).is_none());
         let text = text.collect::<Vec<_>>().join("\r");
+        let text = text.replace("OK", "\rOK\r");
         for seen in remains(&text, &self.shape) {
             if seen.from.is_some_and(&taken) {
                 continue;
@@ -63,11 +66,12 @@ impl<T: Transport + ?Sized> Elm<T> {
         self.heard_out |= time >= self.timeouts.behind;
         let lost = self.lost.clone().map(ElmError::Dead);
         let started = Instant::now();
-        let mut heard = std::mem::take(&mut self.leftover);
         let mut end = Ok(());
         while let Some(left) = time.checked_sub(started.elapsed()).filter(|t| !t.is_zero()) {
             match self.transport.receive(left) {
-                Ok(Some(bytes)) if heard.len() <= MAX_REPLY_BYTES => heard.extend(bytes),
+                Ok(Some(bytes)) if self.leftover.len() <= MAX_REPLY_BYTES => {
+                    self.leftover.extend(bytes);
+                }
                 Ok(_) => break,
                 Err(e) => {
                     end = Err(connection(e));
@@ -75,32 +79,51 @@ impl<T: Transport + ?Sized> Elm<T> {
                 }
             }
         }
+        let heard = std::mem::take(&mut self.leftover);
         let silent = self.expect_silence(&heard);
+        if let Err(e) = &end {
+            self.ended.get_or_insert_with(|| e.clone());
+        }
         silent.and(end).inspect_err(|e| self.abandon(e))?;
         lost.map_or(Ok(()), Err)
     }
 
     /// Listens once more behind the last answer of a conversation. Every connection ends with it at the
     /// latest when it goes; who judges what came has to call it before.
-    pub fn end(&mut self) {
-        if self.heard_out && self.leftover.is_empty() {
-            return;
-        }
-        if self.listen(self.timeouts.behind).is_err() {
+    ///
+    /// Gives what went wrong in it, unless something had before. What a unit says there is told by the
+    /// memory; of anything else nobody knows which of the last answers it is about.
+    pub fn end(&mut self) -> Option<String> {
+        // Listening may have found it already, before a request that was not sent then.
+        let known = self.heard_out && self.leftover.is_empty();
+        let good = known || self.lost.is_none();
+        if !known && self.listen(self.timeouts.behind).is_err() {
             // The connection is given up with it, and what came is kept for whoever asks.
         }
+        let ended = self.ended.take().filter(|_| good);
+        ended.map(|e| format!("behind the last answer: {e}"))
     }
 
     /// Checks that these bytes, which nothing asked for, mean nothing: blank space and a bare prompt.
     fn expect_silence(&mut self, bytes: &[u8]) -> Result<(), ElmError> {
         let text = words_apart(&plain(bytes));
-        let Some(first) = lines(&text).next() else {
+        if lines(&text).next().is_none() {
             return Ok(());
-        };
+        }
         // "?" is the answer to a command, and there was none.
-        let said = failure_line(first).filter(|e| e.is_fatal() && *e != ElmError::UnknownCommand);
-        let error = said.unwrap_or(ElmError::Unexpected);
+        let (answers, said): (Vec<_>, Vec<_>) = lines(&text)
+            .filter_map(failure_line)
+            .partition(|e| *e == ElmError::UnknownCommand);
+        let said = said.into_iter().max_by_key(ElmError::is_fatal);
+        let before = self.memory.heard().strays.len();
         self.keep(&text, &[], |_| false);
+        let of_unit = self.memory.heard().strays.len() > before;
+        self.ended = said
+            .clone()
+            .or_else(|| (!of_unit || !answers.is_empty()).then_some(ElmError::Unexpected));
+        // The others are answers to a request, and none was sent.
+        let error = said.filter(ElmError::is_fatal);
+        let error = error.unwrap_or(ElmError::Unexpected);
         self.abandon(&error);
         Err(error)
     }

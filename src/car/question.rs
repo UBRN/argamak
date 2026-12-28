@@ -309,6 +309,10 @@ impl<T: Transport + ?Sized> Elm<T> {
         }
         let text = self.exchange(&Command::Car(request), self.timeouts.car)?;
         self.question.busy = !refusals(&text, self.shape.extended, BUSY).is_empty();
+        if self.question.busy {
+            // A later try can cover it, and in a recording the bytes that say so may be hidden.
+            self.transport.remark("a control unit was busy");
+        }
         if only.is_some() && is_list(&sent) {
             let seen = remains(&text, &self.shape);
             let begins = |one: &Remains| {

@@ -12,7 +12,7 @@ use crate::common::{Source, clean, new_private_file};
 use crate::link::{Line, Target, Transport};
 use std::fs::File;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,9 +25,18 @@ pub struct Recording {
 
 struct Log {
     file: File,
+    /// The folder that has its name.
+    folder: PathBuf,
     started: Instant,
     /// Why the file is not whole.
     failed: Option<String>,
+}
+
+fn folder_of(path: &Path) -> PathBuf {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    folder.unwrap_or(Path::new(".")).to_owned()
 }
 
 impl Log {
@@ -36,6 +45,18 @@ impl Log {
         if self.failed.is_none() {
             let written = self.file.write_all(text.as_bytes());
             self.failed = written.err().map(|e| e.to_string());
+        }
+    }
+
+    /// Waits until the disk has it, and its name in the folder. A folder on another computer may not be able to say so.
+    fn keep(&mut self) {
+        if self.failed.is_none() {
+            let kept = self.file.sync_all();
+            let kept = kept
+                .and_then(|()| File::open(&self.folder)?.sync_all())
+                .err();
+            let kept = kept.filter(|e| e.kind() != io::ErrorKind::Unsupported);
+            self.failed = kept.map(|e| format!("it did not get to the disk: {e}"));
         }
     }
 
@@ -50,6 +71,7 @@ impl Recording {
         let file = new_private_file(path, "recording")?;
         let mut log = Log {
             file,
+            folder: folder_of(path),
             started: Instant::now(),
             failed: None,
         };
@@ -94,9 +116,11 @@ impl Recording {
         })
     }
 
-    /// Whether the file is whole.
+    /// Whether the file is whole, and on the disk.
     pub fn finish(&self) -> Result<(), String> {
-        match &self.log().failed {
+        let mut log = self.log();
+        log.keep();
+        match &log.failed {
             Some(reason) => Err(format!("the recording is not whole: {reason}")),
             None => Ok(()),
         }
@@ -178,6 +202,10 @@ impl Transport for Recorded {
         self.link.source()
     }
 
+    fn remark(&mut self, what: &str) {
+        self.write_problem(what);
+    }
+
     fn give_up(&mut self, cause: &str) {
         // What the system says about a broken link could name the port.
         let cause_only = cause.split_once(CONNECTION_LOST).map(|_| CONNECTION_LOST);
@@ -189,5 +217,54 @@ impl Transport for Recorded {
 impl Drop for Recorded {
     fn drop(&mut self) {
         self.write_reply();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::OpenOptions;
+
+    fn into(file: File, folder: &Path) -> Recording {
+        let log = Log {
+            file,
+            folder: folder.to_owned(),
+            started: Instant::now(),
+            failed: None,
+        };
+        let profile = crate::knowledge::load("generic-obd").unwrap();
+        Recording {
+            log: Arc::new(Mutex::new(log)),
+            cover: Cover::new(&profile),
+        }
+    }
+
+    /// The system takes a text long before it is on the disk, and may only then find that it does not fit.
+    #[test]
+    fn a_recording_that_does_not_get_to_the_disk_is_not_whole() {
+        // It takes everything and keeps nothing.
+        let here = Path::new(".");
+        let nowhere = OpenOptions::new().write(true).open("/dev/null").unwrap();
+        let nowhere = into(nowhere, here);
+        nowhere.note("something");
+        let error = nowhere.finish().unwrap_err();
+        assert!(error.contains("not whole"), "{error}");
+
+        // What went wrong first is what is said.
+        let read_only = into(File::open("/dev/null").unwrap(), here);
+        read_only.note("something");
+        let first = read_only.log().failed.clone().unwrap();
+        assert!(read_only.finish().unwrap_err().contains(&first));
+    }
+
+    /// A file whose name does not get to the disk is not found again.
+    #[test]
+    fn the_name_of_a_recording_has_to_get_to_the_disk_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = || File::create(folder.path().join("talk.txt")).unwrap();
+        assert_eq!(into(file(), folder.path()).finish(), Ok(()));
+        let gone = into(file(), &folder.path().join("gone"));
+        assert!(gone.finish().is_err_and(|e| e.contains("not whole")));
+        assert_eq!(folder_of(Path::new("talk.txt")), Path::new("."));
     }
 }

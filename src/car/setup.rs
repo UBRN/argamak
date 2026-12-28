@@ -101,7 +101,7 @@ impl<T: Transport + ?Sized> Elm<T> {
         })
     }
 
-    /// Takes in what still arrives, so that a late answer is not taken for the
+    /// Takes in what still arrives until it is quiet, so that a late answer is not taken for the
     /// answer to the next reset.
     fn settle(&mut self) -> Result<(), ElmError> {
         let started = Instant::now();
@@ -109,12 +109,16 @@ impl<T: Transport + ?Sized> Elm<T> {
             let late = self.transport.receive(self.timeouts.quiet);
             match late.map_err(connection)? {
                 Some(late) => self.leftover.extend(late),
-                None => break,
+                None => {
+                    // Only resets were sent so far, and a reset restores a known state.
+                    self.lost = None;
+                    return Ok(());
+                }
             }
         }
-        // Only resets were sent so far, and a reset restores a known state.
-        self.lost = None;
-        Ok(())
+        // This is what a person can do something about, not what was wrong with the first answer.
+        self.lost = Some(ElmError::Busy.to_string());
+        Err(ElmError::Busy)
     }
 }
 
@@ -125,17 +129,21 @@ mod tests {
     use crate::link::Line;
     use std::collections::VecDeque;
     use std::io;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     /// An adapter that answers each command with the next list of pieces, each
     /// after its delay.
     struct Scripted {
         answers: VecDeque<Vec<(u64, &'static str)>>,
+        sent: Arc<AtomicUsize>,
         coming: VecDeque<(u64, &'static str)>,
     }
 
     impl Transport for Scripted {
         fn send(&mut self, _: &Line) -> io::Result<()> {
+            self.sent.fetch_add(1, Ordering::Relaxed);
             let answer = self.answers.pop_front();
             self.coming
                 .extend(answer.unwrap_or_else(|| vec![(0, "OK\r\r>")]));
@@ -163,8 +171,15 @@ mod tests {
     }
 
     fn set_up(answers: Vec<Vec<(u64, &'static str)>>) -> Result<String, ElmError> {
+        counted(answers).0
+    }
+
+    /// The same with how many lines were sent.
+    fn counted(answers: Vec<Vec<(u64, &'static str)>>) -> (Result<String, ElmError>, usize) {
+        let sent = Arc::<AtomicUsize>::default();
         let adapter = Scripted {
             answers: answers.into(),
+            sent: Arc::clone(&sent),
             coming: VecDeque::new(),
         };
         let mut timeouts = TIMEOUTS;
@@ -172,7 +187,8 @@ mod tests {
         timeouts.quiet = Duration::from_millis(100);
         timeouts.behind = Duration::from_millis(100);
         let elm = Elm::new(Box::new(adapter), timeouts);
-        elm.set_up().map(|(_, name)| name)
+        let name = elm.set_up().map(|(_, name)| name);
+        (name, sent.load(Ordering::Relaxed))
     }
 
     const BANNER: (u64, &str) = (0, "ELM327 v1.5\r\r>");
@@ -188,6 +204,24 @@ mod tests {
         let late = vec![(0, "NO DATA\r\r>"), (30, "ELM327 v1.5\r\r>")];
         let name = set_up(vec![late, vec![BANNER]]);
         assert_eq!(name.as_deref(), Ok("ELM327 v1.5"));
+    }
+
+    /// What comes all the time may be the answer to something, and would be taken for that to the reset.
+    #[test]
+    fn an_adapter_that_does_not_get_quiet_is_not_reset_again() {
+        let mut busy = vec![(0, "STOPPED\r\r>")];
+        busy.extend([(60, "SEARCHING...\r"); 8]);
+        let (name, sent) = counted(vec![busy, vec![BANNER]]);
+        assert_eq!(name, Err(ElmError::Busy));
+        assert_eq!(sent, 1);
+        let what_to_do = ElmError::Busy.to_string();
+        assert!(
+            what_to_do.contains("unplug") && what_to_do.contains("again"),
+            "{what_to_do}"
+        );
+        // One that gets quiet in time is.
+        let late = vec![(0, "STOPPED\r\r>"), (60, "SEARCHING...\r")];
+        assert!(set_up(vec![late, vec![BANNER]]).is_ok());
     }
 
     #[test]

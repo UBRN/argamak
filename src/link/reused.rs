@@ -58,6 +58,12 @@ impl Transport for Lent {
         self.source
     }
 
+    fn remark(&mut self, what: &str) {
+        if let Some(link) = &mut self.link {
+            link.remark(what);
+        }
+    }
+
     fn give_up(&mut self, cause: &str) {
         if let Some(mut link) = self.link.take() {
             link.give_up(cause);

@@ -36,6 +36,8 @@ pub struct Live {
     pub profile: String,
     pub samples: u32,
     pub readings: Vec<Reading>,
+    /// Whether every reading came and nothing went wrong behind the last one. The notes say what did.
+    pub complete: bool,
     pub notes: Vec<String>,
 }
 
@@ -325,6 +327,10 @@ pub(super) struct Sampled {
     profile: String,
     samples: u32,
     sampling: Vec<Sampling>,
+    /// What went wrong behind the last answer.
+    pub ended: Option<String>,
+    /// Whether every sample was asked for.
+    all_asked: bool,
     notes: Vec<String>,
 }
 
@@ -346,12 +352,14 @@ pub(super) fn sample(
         .map(|sensor| Sampling::prepare(&mut obd, sensor))
         .collect();
     let ended = take_samples(config, &mut obd, &mut sampling, samples, stop.as_ref());
-    obd.elm.end();
+    let behind = obd.elm.end();
     let mut notes = config.notes(source);
+    notes.extend(behind.clone());
     if obd.engine_is_silent() {
         notes.push(ENGINE_SILENT.into());
     }
     notes.extend(obd.problems());
+    let all_asked = ended.is_none();
     if let Some(reason) = ended {
         notes.push(format!("sampling ended early: {reason}"));
         // A value that could not be asked for has a reason of its own.
@@ -364,6 +372,8 @@ pub(super) fn sample(
         profile: config.profile.id.clone(),
         samples,
         sampling,
+        ended: behind,
+        all_asked,
         notes,
     })
 }
@@ -374,11 +384,13 @@ impl Sampled {
             one.take_back(&heard.strays, &heard.units);
             one.finish(self.samples, &mut self.notes)
         };
-        let readings = self.sampling.into_iter().map(finish).collect();
+        let readings: Vec<Reading> = self.sampling.into_iter().map(finish).collect();
+        let is_whole = |one: &Reading| one.state != "error" && one.failed == 0;
         Live {
             source: self.source,
             profile: self.profile,
             samples: self.samples,
+            complete: self.all_asked && self.ended.is_none() && readings.iter().all(is_whole),
             readings,
             notes: self.notes,
         }

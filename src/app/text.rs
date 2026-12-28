@@ -220,11 +220,7 @@ pub fn live(l: &Live) -> (String, bool) {
         }
     }
     notes(&mut out, &l.notes);
-    let complete = l
-        .readings
-        .iter()
-        .all(|r| r.state != "error" && r.failed == 0);
-    (out, complete)
+    (out, l.complete)
 }
 
 fn shown(value: &Decoded) -> String {

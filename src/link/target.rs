@@ -62,6 +62,14 @@ impl Target {
     }
 
     pub fn open(&self) -> Result<Box<dyn Transport>, String> {
+        self.open_again(&mut None)
+    }
+
+    /// The same for one of several connections of a command. `first` keeps which adapter it began with:
+    /// another one of the same name may be in another car, and is refused.
+    pub fn open_again(&self, first: &mut Option<String>) -> Result<Box<dyn Transport>, String> {
+        #[cfg(target_family = "wasm")]
+        let _ = first; // The page holds the one connection there is.
         match self {
             Target::Simulator { memory } => Ok(Box::new(Simulator::with_memory(memory.clone())?)),
             #[cfg(not(target_family = "wasm"))]
@@ -73,7 +81,7 @@ impl Target {
                 )),
             },
             #[cfg(not(target_family = "wasm"))]
-            Target::Ble { name } => Ok(Box::new(ble::open(name)?)),
+            Target::Ble { name } => Ok(Box::new(ble::open(name, first)?)),
             #[cfg(target_family = "wasm")]
             Target::Serial { .. } => Err("a web page has no serial port".into()),
             #[cfg(target_family = "wasm")]

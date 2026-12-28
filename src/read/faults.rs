@@ -138,6 +138,10 @@ pub(super) struct Lists<'a> {
     pub tries: Tries,
     /// How many stored codes each unit counts beside its warning light, as far as it was asked for that.
     pub counts: BTreeMap<CanId, u8>,
+    /// What went wrong behind the last answer, as [`Elm::end`] says it.
+    ended: Option<String>,
+    /// Why there was no connection for a reading that was still wanted.
+    unmade: Option<String>,
 }
 
 impl<'a> Lists<'a> {
@@ -156,6 +160,8 @@ impl<'a> Lists<'a> {
             broke: None,
             tries: Tries::default(),
             counts: BTreeMap::new(),
+            ended: None,
+            unmade: None,
         }
     }
 
@@ -175,7 +181,7 @@ impl<'a> Lists<'a> {
         let mut asked: Option<Instant> = None;
         let (mut round, mut failed) = (0, false);
         while round < MOST_READINGS {
-            let connect = || {
+            let connect = || -> Result<Obd, String> {
                 let mut obd = self.tries.connect(config, &mut *open, &memory)?;
                 // A new connection is no reason to ask again any sooner.
                 let rest = asked.map_or(BETWEEN_READINGS, |asked| asked.elapsed());
@@ -186,8 +192,9 @@ impl<'a> Lists<'a> {
             let mut obd = match here.take().map_or_else(connect, Ok) {
                 Ok(obd) => obd,
                 Err(reason) => {
-                    self.broke.get_or_insert(reason);
+                    self.broke.get_or_insert_with(|| reason.clone());
                     if failed {
+                        self.unmade = Some(reason);
                         break;
                     }
                     failed = true;
@@ -206,7 +213,7 @@ impl<'a> Lists<'a> {
             let units = self.units();
             let more = round < 2 || self.lists.iter().any(|list| list.wants_more(&units));
             if !more || round == MOST_READINGS {
-                // The connection goes here, and listens behind the last answer.
+                self.ended = obd.elm.end();
                 break;
             }
             // An error has given the connection up, and the next round needs another one.
@@ -272,7 +279,7 @@ impl<'a> Lists<'a> {
         });
         let units = heard.units.iter().copied().chain([ENGINE]);
         let units: BTreeSet<CanId> = units.chain(said).collect();
-        for unit in units {
+        for &unit in &units {
             let readings = list.readings(unit, strays);
             let mut judged = readings.judged();
             let counted = self.counts.get(&unit).map(|count| usize::from(*count));
@@ -308,17 +315,29 @@ impl<'a> Lists<'a> {
             problems = vec![self.untried.clone().unwrap_or_else(dead)];
         }
         let codes = each_once(codes, &[]);
-        let ok = problems.is_empty();
+        let ok = problems.is_empty() && self.ended.is_none();
         // What went wrong with every unit at once is said once.
         let errors = list.rounds.iter().map(|round| round.reply.as_ref().err());
         let of_all: Option<Vec<&ElmError>> = errors.collect();
         let explain = |e: &&ElmError| self.config.explain_later(self.source, e);
         let of_all = of_all.and_then(|errors| errors.first().map(explain));
         let readings = list.sent();
-        let mut reason = of_all.or_else(|| (!ok).then(|| problems.join("; ")));
-        if let (Some(reason), Some(cause), 1) = (&mut reason, broke, readings) {
-            reason.push_str(&format!("; there was no second reading: {cause}"));
+        let mut reasons: Vec<String> = match of_all {
+            Some(reason) => vec![reason],
+            None => problems,
+        };
+        let which = match readings {
+            1 => Some("second"),
+            2 if self.unmade.is_some() && list.wants_more(&units) => Some("third"),
+            _ => None,
+        };
+        if let (Some(cause), Some(which), false) = (broke, which, reasons.is_empty()) {
+            let unmade = self.unmade.iter().filter(|why| *why != cause);
+            let unmade: String = unmade.map(|why| format!(", and then {why}")).collect();
+            reasons.push(format!("there was no {which} reading: {cause}{unmade}"));
         }
+        reasons.extend(self.ended.clone());
+        let reason = (!reasons.is_empty()).then(|| reasons.join("; "));
         CodeList {
             ok,
             seen_once: each_once(seen_once, &codes),

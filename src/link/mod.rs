@@ -32,6 +32,8 @@ pub trait Transport: Send {
     fn source(&self) -> Source;
     /// Told at the end of a conversation after which nobody knows what state the adapter is in.
     fn give_up(&mut self, _cause: &str) {}
+    /// Told what a reply meant that a person who looks at the conversation later has to know.
+    fn remark(&mut self, _what: &str) {}
 }
 
 /// A link that also takes changes. Only the simulator is one. The compiler keeps every other layer

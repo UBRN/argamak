@@ -278,10 +278,13 @@ fn with_seen(reason: Option<String>, seen_once: usize) -> String {
 
 /// Which live values the car gives. Those it says it does not have are left out.
 fn live_values(sampled: Result<Sampled, String>, heard: &Heard) -> Vec<Check> {
-    let found = match sampled {
-        Ok(sampled) => sampled.judged(heard),
+    let sampled = match sampled {
+        Ok(sampled) => sampled,
         Err(reason) => return vec![check("live values", Err(reason))],
     };
+    let ended = sampled.ended.clone();
+    let ended = ended.map(|reason| check("live values", Err(reason)));
+    let found = sampled.judged(heard);
     let offered = found
         .readings
         .into_iter()
@@ -294,6 +297,7 @@ fn live_values(sampled: Result<Sampled, String>, heard: &Heard) -> Vec<Check> {
             };
             check(&format!("live {}", one.name), result)
         })
+        .chain(ended)
         .collect()
 }
 

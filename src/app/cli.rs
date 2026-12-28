@@ -87,6 +87,8 @@ struct Links {
     config: Config,
     record: Option<PathBuf>,
     recording: Option<Recording>,
+    /// The adapter that this command began with.
+    adapter: Option<String>,
 }
 
 impl Links {
@@ -95,7 +97,7 @@ impl Links {
         if let (Some(path), None) = (&self.record, &self.recording) {
             self.recording = Some(Recording::create(path, &self.config)?);
         }
-        let link = self.config.target.open();
+        let link = self.config.target.open_again(&mut self.adapter);
         match (&self.recording, link) {
             (Some(recording), Ok(link)) => Ok(recording.wrap(link)),
             (Some(recording), Err(reason)) => {
@@ -144,6 +146,7 @@ fn run(cli: Cli) -> Result<bool, String> {
         config: config.clone(),
         record: cli.record.clone(),
         recording: None,
+        adapter: None,
     };
     let done = perform(cli, config, &mut links);
     links.finish(done)

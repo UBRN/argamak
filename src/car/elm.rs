@@ -3,8 +3,7 @@
 
 use super::command::{AtCommand, Command};
 use super::error::{ElmError, failure_line, words_apart};
-use super::frames::{Shape, frame, headerless, lines, of_car};
-use super::frames::{sender, unprefixed};
+use super::frames::{Shape, frame, from_car, headerless, lines, sender, unprefixed};
 use super::memory::Memory;
 use super::question::{MOST_SENDS, Question};
 use super::remains::{PENDING, refusals};
@@ -60,6 +59,8 @@ pub struct Elm<T: Transport + ?Sized = dyn Transport> {
     pub(super) timeouts: Timeouts,
     /// Bytes that came after the last prompt. Whatever is still here when the connection goes is kept.
     pub(super) leftover: Vec<u8>,
+    /// What went wrong while nothing was due, and that no words of a unit tell.
+    pub(super) ended: Option<ElmError>,
     /// Every control unit that has sent anything on this connection.
     pub(super) heard_from: BTreeSet<CanId>,
     /// The module that alone is asked on this connection. `None` when it is the whole car.
@@ -105,7 +106,7 @@ pub(super) fn behind_echo<'a>(line: &'a str, sent: &str) -> Option<&'a str> {
 }
 
 /// "12.4V". Without the point a digit may be missing as well.
-fn volts(line: &str) -> Option<f64> {
+pub(super) fn volts(line: &str) -> Option<f64> {
     let number = line.strip_suffix(['V', 'v'])?.trim_end();
     let (whole, tenths) = number.split_once('.')?;
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
@@ -120,6 +121,7 @@ impl<T: Transport + ?Sized> Elm<T> {
             lost: None,
             timeouts,
             leftover: Vec::new(),
+            ended: None,
             heard_from: BTreeSet::new(),
             module: None,
             shape: Shape::default(),
@@ -213,7 +215,11 @@ impl<T: Transport + ?Sized> Elm<T> {
                     self.lost = None;
                 }
             })?;
-        let volts = lines(&text).find_map(volts).ok_or(ElmError::Garbled)?;
+        let mut said = lines(&text).filter_map(volts);
+        let volts = said.next().ok_or(ElmError::Garbled)?;
+        if said.any(|other| other != volts) {
+            return Err(ElmError::Voltages);
+        }
         match VOLTS.contains(&volts) {
             true => Ok(volts),
             false => Err(ElmError::Voltage),
@@ -298,9 +304,7 @@ impl<T: Transport + ?Sized> Elm<T> {
     /// Why a reply leaves the state of the connection unknown, if it does.
     fn doubt(&self, sent: &Sent, text: &str) -> Option<ElmError> {
         // Beside the answer to a setting such a line came from the car, and too late to be dropped.
-        let from_car = |line| {
-            sender(line, self.shape.extended).is_some() || of_car(line) && line.contains(' ')
-        };
+        let from_car = |line| from_car(line, self.shape.extended);
         if self.settings_lost(sent, text) {
             return Some(ElmError::AdapterReset);
         }

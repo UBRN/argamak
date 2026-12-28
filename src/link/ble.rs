@@ -191,11 +191,22 @@ impl Ble {
     /// Connects to the adapter called `name`. Refuses before anything is
     /// written: a name that is not an adapter's is not even looked for, and a
     /// device without a known adapter service is let go again.
-    pub fn connect(name: &str, mut radio: Box<dyn Radio>) -> Result<Ble, String> {
+    pub fn connect(name: &str, radio: Box<dyn Radio>) -> Result<Ble, String> {
+        Ble::connect_again(name, radio, &mut None)
+    }
+
+    /// The same for one of several connections of a command. `first` is the adapter that it began with, and
+    /// gets it the first time.
+    pub fn connect_again(
+        name: &str,
+        mut radio: Box<dyn Radio>,
+        first: &mut Option<String>,
+    ) -> Result<Ble, String> {
         check_name(name)?;
         let named = |device: &Found| device.name == name;
+        let other = |device: &Found| first.as_ref().is_some_and(|id| *id != device.id);
         let mut found = radio.scan()?;
-        if !found.iter().any(named) {
+        if !found.iter().any(|device| named(device) && !other(device)) {
             // An adapter that was let go a moment ago can take a while to show itself again.
             found = radio.scan()?;
         }
@@ -211,6 +222,14 @@ impl Ble {
                 "more than one device is called {name}; nothing is connected"
             ));
         }
+        if other(device) {
+            return Err(format!(
+                "the {name} that is here now is another one than at the beginning of this command, and may \
+                 be in another car; nothing is connected to it. Look whether your adapter still sits in \
+                 its socket, go away from other cars, and run the command again"
+            ));
+        }
+        first.get_or_insert_with(|| device.id.clone());
         let services = radio.connect(&device.id)?;
         let channel = channel(name, &services).inspect_err(|_| radio.disconnect())?;
         // From here on, dropping the value disconnects.
@@ -280,12 +299,12 @@ impl Transport for Ble {
     }
 }
 
-/// Connects to the adapter with this name.
+/// Connects to the adapter with this name, as [`Ble::connect_again`] says.
 #[cfg(not(target_family = "wasm"))]
-pub fn open(name: &str) -> Result<Ble, String> {
+pub fn open(name: &str, first: &mut Option<String>) -> Result<Ble, String> {
     // Checked first: starting Bluetooth can ask the person for permission.
     check_name(name)?;
-    Ble::connect(name, Box::new(Btle::new()?))
+    Ble::connect_again(name, Box::new(Btle::new()?), first)
 }
 
 /// What is in range.
@@ -352,6 +371,8 @@ mod tests {
     #[derive(Default)]
     struct Air {
         found: Vec<&'static str>,
+        /// The identifier of the first device in `found`; the others follow it.
+        first_id: usize,
         services: Vec<Service>,
         calls: Vec<String>,
         writes: Vec<(String, Vec<u8>)>,
@@ -379,6 +400,9 @@ mod tests {
         fn connect(&self, name: &str) -> Result<Ble, String> {
             Ble::connect(name, Box::new(self.clone()))
         }
+        fn connect_again(&self, name: &str, first: &mut Option<String>) -> Result<Ble, String> {
+            Ble::connect_again(name, Box::new(self.clone()), first)
+        }
     }
 
     impl Radio for Fake {
@@ -388,10 +412,12 @@ mod tests {
                 self.air().hidden_scans -= 1;
                 return Ok(Vec::new());
             }
-            let found = self.air().found.clone();
-            Ok(found
+            let air = self.air();
+            Ok(air
+                .found
                 .iter()
-                .enumerate()
+                .zip(air.first_id..)
+                .map(|(name, id)| (id, name))
                 .map(|(id, name)| Found {
                     id: id.to_string(),
                     name: (*name).to_owned(),
@@ -533,6 +559,29 @@ mod tests {
         fake.air().hidden_scans = 5;
         assert!(fake.connect("IOS-Vlink").is_err());
         assert_eq!(fake.air().calls, ["scan", "scan"]);
+    }
+
+    /// Between two connections of one command the adapter goes and that of another car comes.
+    #[test]
+    fn a_command_goes_on_with_the_adapter_it_began_with() {
+        let fake = Fake::new(&["IOS-Vlink"], vgate());
+        let mut first = None;
+        drop(fake.connect_again("IOS-Vlink", &mut first).unwrap());
+        // the same one again, which may take a while to show itself
+        fake.air().hidden_scans = 1;
+        drop(fake.connect_again("IOS-Vlink", &mut first).unwrap());
+
+        fake.air().first_id = 1;
+        fake.air().calls.clear();
+        let error = fake.connect_again("IOS-Vlink", &mut first).err().unwrap();
+        assert!(
+            error.contains("the IOS-Vlink that is here now is another one")
+                && !error.contains("  "),
+            "{error}"
+        );
+        assert_eq!(fake.air().calls, ["scan", "scan"]);
+        // Another command begins with whatever is there.
+        assert!(fake.connect("IOS-Vlink").is_ok());
     }
 
     #[test]

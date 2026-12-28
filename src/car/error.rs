@@ -54,6 +54,13 @@ pub enum ElmError {
     Without(CanId),
     #[error("the adapter measured a voltage that no 12 V car has, so it is not known")]
     Voltage,
+    #[error("the adapter gave two different voltages, so neither of them is believed")]
+    Voltages,
+    #[error(
+        "the adapter is still busy with something else, so it was not reset once more. Switch the ignition \
+         off, unplug the adapter, wait ten seconds, plug it in and try again"
+    )]
+    Busy,
     #[error("the adapter did not finish its reply in time")]
     Timeout,
     /// Holds what went wrong first.
@@ -111,6 +118,7 @@ impl ElmError {
                 | ElmError::NotElm327
                 | ElmError::UnknownVersion
                 | ElmError::NoAdapter
+                | ElmError::Busy
         )
     }
 }

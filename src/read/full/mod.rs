@@ -96,14 +96,22 @@ fn first_state(
     memory: &Memory,
 ) -> Result<Status, String> {
     let mut question = None;
-    let first = status_in(config, link, memory, &mut question);
-    if no_unit(&first)
-        && question.is_none_or(|begun| begun.is_open())
-        && let Ok(link) = open()
-    {
-        let second = status_in(config, link, memory, &mut question);
-        if first.is_err() || !no_unit(&second) {
-            return second;
+    let mut first = status_in(config, link, memory, &mut question);
+    if no_unit(&first) && question.is_none_or(|begun| begun.is_open()) {
+        match open() {
+            Ok(link) => {
+                let second = status_in(config, link, memory, &mut question);
+                if first.is_err() || !no_unit(&second) {
+                    return second;
+                }
+            }
+            Err(why) => {
+                let first = match &mut first {
+                    Ok(state) => state.car_reason.get_or_insert_default(),
+                    Err(reason) => reason,
+                };
+                first.push_str(&format!("; there was no second connection: {why}"));
+            }
         }
     }
     first

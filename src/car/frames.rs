@@ -103,11 +103,19 @@ pub(super) fn sender(line: &str, extended: bool) -> Option<CanId> {
     split_id(unprefixed(line), extended).0
 }
 
-/// Whether a line, however damaged, is one that a car sent and not a word of the adapter.
-pub(super) fn of_car(line: &str) -> bool {
+/// So many digits have the identifier, the length and the first byte of a message. No word of an adapter has
+/// as many in a row: a name has a letter or a point between them, and a voltage has three.
+const FRAME_DIGITS: usize = 7;
+
+/// Whether something in a line, however damaged, is from a car and not a word of the adapter. The spaces of
+/// a frame may be lost, and so may the line end between it and such a word.
+pub(super) fn from_car(line: &str, extended: bool) -> bool {
     let line = unprefixed(line);
-    let digits = |b: u8| b.is_ascii_hexdigit() || b == b' ';
-    !line.is_empty() && line.bytes().all(digits)
+    let digits = |c: char| c.is_ascii_hexdigit() || c == ' ';
+    let count = |part: &str| part.bytes().filter(u8::is_ascii_hexdigit).count();
+    let bytes = line.contains(' ') && line.chars().all(digits);
+    let mut parts = line.split(|c| !digits(c));
+    sender(line, extended).is_some() || bytes || parts.any(|part| count(part) >= FRAME_DIGITS)
 }
 
 /// A line of an answer with headers off: the bytes of a reply to `service` with

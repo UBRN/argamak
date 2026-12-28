@@ -43,7 +43,7 @@ pub(super) fn status_in(
     let (car_reason, control_units, protocol) = match Obd::connect_within(config, elm, question) {
         Ok(mut obd) => {
             // Another unit may still be on its way.
-            obd.elm.end();
+            let ended = obd.elm.end();
             let units = obd
                 .elm
                 .heard_from()
@@ -51,7 +51,7 @@ pub(super) fn status_in(
                 .map(ToString::to_string)
                 .collect();
             let silent_engine = obd.engine_is_silent().then(|| ENGINE_SILENT.to_owned());
-            let late = obd.elm.lost().map(str::to_owned);
+            let late = ended.or_else(|| obd.elm.lost().map(str::to_owned));
             let problems = silent_engine.into_iter().chain(obd.problems()).chain(late);
             let problems: Vec<String> = problems.collect();
             let reason = (!problems.is_empty()).then(|| problems.join("; "));
