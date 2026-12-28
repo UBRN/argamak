@@ -116,6 +116,86 @@ fn each_unit_counts_its_own_codes() {
     }
 }
 
+/// It did not offer to say it, so it is no measurement, but nobody can call its empty list whole.
+#[test]
+fn a_count_that_a_unit_did_not_offer_can_contradict_its_list() {
+    let both = |engine: &str, gearbox: &str| format!("{engine}\r{gearbox}");
+    let none = |service: &str| {
+        let of = |unit: &str| format!("{unit} 02 {service} 00 00 00 00 00 00");
+        both(&of("7E8"), &of("7E9"))
+    };
+    let offers = "7E8 06 41 00 80 00 00 00 00\r7E9 06 41 00 00 10 00 00 00";
+    let read = |gearbox: u8| {
+        full(&[
+            ("0100", offers),
+            ("03", &none("43")),
+            ("07", &none("47")),
+            ("0A", &none("4A")),
+            ("0101", &both(&light("7E8", 0), &light("7E9", gearbox))),
+        ])
+    };
+    let found = read(1);
+    let stored = &found["faults"]["data"]["stored"];
+    assert_eq!(stored["ok"], false, "{stored}");
+    assert!(says(&stored["reason"], "7E9"), "{stored}");
+    assert!(says(&stored["reason"], "0 and 1 codes"), "{stored}");
+    for full in [&found, &read(0)] {
+        let replies = full["warning_light"]["data"].as_array().unwrap();
+        assert_eq!(replies.len(), 1, "only 7E8 offered it");
+    }
+    assert_eq!(read(0)["faults"]["state"], "whole");
+}
+
+/// That it says so twice makes it no less true. What it says is no measurement that could be taken back.
+#[test]
+fn a_count_that_a_unit_did_not_offer_counts_also_when_it_comes_again() {
+    let both = |service: &str| {
+        let of = |unit: &str| format!("{unit} 02 {service} 00 00 00 00 00 00");
+        format!("{}\r{}", of("7E8"), of("7E9"))
+    };
+    let counts = format!("{}\r{}", light("7E8", 0), light("7E9", 1));
+    let car = clean_with(&[
+        (
+            "0100",
+            "7E8 06 41 00 80 00 00 00 00\r7E9 06 41 00 00 10 00 00 00",
+        ),
+        ("03", &both("43")),
+        ("07", &both("47")),
+        ("0A", &both("4A")),
+        ("0101", &counts),
+    ]);
+    let again = end(&light("7E9", 1));
+    let found = full_with(vec![car.behind("0600", 1, 100, &again)], &[]);
+    let stored = &found["faults"]["data"]["stored"];
+    assert_eq!(stored["ok"], false, "{found}");
+    assert!(says(&stored["reason"], "0 and 1 codes"), "{stored}");
+}
+
+#[test]
+fn lists_that_name_a_code_not_equally_often_are_not_the_same() {
+    let (one, two) = (end(P0171), end("7E8 06 43 02 01 71 01 71 00"));
+    for (lists, counted) in [
+        ([&two, &one, &one], 1),
+        ([&one, &two, &one], 1),
+        ([&one, &one, &two], 1),
+        ([&two, &one, &two], 2),
+        ([&two, &two, &one], 2),
+    ] {
+        let read = |count_of_unit| {
+            let car = clean_with(&[("0101", &light("7E8", count_of_unit))]);
+            let cars = lists.iter().zip(1..);
+            let car = cars.fold(car, |car, (list, nth)| car.answer("03", nth, list));
+            let sent = car.sent();
+            let stored = full_with(vec![car], &[])["faults"]["data"]["stored"].clone();
+            assert_eq!(stored["codes"], json!(["P0171"]), "{stored}");
+            (stored["ok"].clone(), count(&sent, "03"))
+        };
+        let readings = if lists[0] == lists[1] { 2 } else { 3 };
+        assert_eq!(read(counted), (json!(true), readings), "{lists:?}");
+        assert_eq!(read(3 - counted).0, false, "{lists:?}");
+    }
+}
+
 #[test]
 fn without_a_count_or_a_certain_list_nothing_changes() {
     for silent in ["NO DATA", "7E8 03 7F 01 12 00 00 00 00"] {
@@ -203,6 +283,44 @@ fn only_a_vehicle_number_says_whose_car_it_is() {
     }
 }
 
+#[test]
+fn units_that_give_different_vehicle_numbers_leave_the_car_unknown() {
+    let number = |unit: &str, last: char| {
+        let text = format!("TEST000000000000{last}");
+        message(unit, &[&[0x49, 0x02, 1], text.as_bytes()].concat())
+    };
+    let offers = "7E8 06 49 00 40 00 00 00 00\r7E9 06 49 00 40 00 00 00 00";
+    let one_offers = "7E8 06 49 00 40 00 00 00 00\r7E9 06 49 00 00 00 00 00 00";
+    let read = |offers: &str, last: char| {
+        let both = format!("{}\r{}", number("7E8", '1'), number("7E9", last));
+        full(&[("0900", offers), ("0902", &both)])["vehicle"].clone()
+    };
+    // Also when one of them had not said that it knows a number.
+    let found = read(one_offers, '2');
+    assert_eq!(found["state"], "incomplete", "{found}");
+    assert!(found["data"][0]["meaning"].is_null(), "{found}");
+    assert_eq!(read(one_offers, '1')["state"], "whole");
+
+    let found = read(offers, '2');
+    assert_eq!(found["state"], "incomplete", "{found}");
+    assert!(
+        says(&found["reason"], "different vehicle numbers"),
+        "{found}"
+    );
+    for (at, last) in [(0, "31"), (1, "32")] {
+        let one = &found["data"][at];
+        assert!(one["raw"].as_str().unwrap().ends_with(last), "{one}");
+        assert!(one["meaning"].is_null(), "{one}");
+        assert!(says(&one["reason"], "whose car this is"), "{one}");
+    }
+    let same = read(offers, '1');
+    assert_eq!(same["state"], "whole", "{same}");
+    assert_eq!(
+        same["data"][1]["meaning"]["items"],
+        json!(["TEST0000000000001"])
+    );
+}
+
 // ---- who is missing after a new connection -------------------------------------------------------
 
 /// Both units offer 21, and the connection breaks before it is asked for.
@@ -274,45 +392,74 @@ fn a_new_connection_takes_nothing_from_units_that_answer() {
     assert!(one(&found, "live", "7E8", "21")["raw"].is_null());
 }
 
+/// Both offer what is kept with a code, and only the engine unit keeps something. The other one may fill its
+/// answer with zeros all the same: when the end of one line and the beginning of the next get lost, these
+/// zeros stand behind the name of the engine unit.
+#[test]
+fn a_value_of_a_frame_is_not_believed_while_a_unit_is_missing() {
+    let offers = "7E8 07 42 00 00 50 10 00 00\r7E9 07 42 00 00 50 10 00 00";
+    let read = |speed: &str| {
+        let found = full(&[
+            ("020000", offers),
+            (
+                "020200",
+                "7E8 05 42 02 00 01 71 00 00\r7E9 05 42 02 00 00 00 00 00",
+            ),
+            ("020400", "7E8 04 42 04 00 66 00 00 00"),
+            ("020C00", speed),
+        ]);
+        one(&found, "freeze_frame", "7E8", "0C").clone()
+    };
+    let engine = "7E8 05 42 0C 00 1A F8 00 00";
+    let both = read(&format!("{engine}\r7E9 05 42 0C 00 00 00 00 00"));
+    assert_eq!(both["meaning"]["value"], 1726.0, "{both}");
+    let joined = read("7E8 05 42 0C 00 00 00 00 00");
+    assert!(joined["raw"].is_null(), "{joined}");
+    assert!(says(&joined["reason"], "7E9"), "{joined}");
+}
+
 // ---- lists of what there is ------------------------------------------------------------------------
 
-/// The frame is whole, and what it says it holds is too short for such a list.
+/// The frame is whole, and what it says it holds is no such list: it has four bytes.
 #[test]
-fn a_short_list_of_what_there_is_is_asked_for_again() {
-    let of_car = [
-        ("0100", "41 00", "7E8 06 41 00 9E 3E 80 01 00", "live"),
-        ("0120", "41 20", "7E8 06 41 20 00 00 00 01 00", "live"),
-        (
-            "020000",
-            "42 00 00",
-            "7E8 07 42 00 00 58 18 00 00",
-            "freeze_frame",
-        ),
-        (
-            "0600",
-            "46 00",
-            "7E8 06 46 00 80 00 00 01 00",
-            "test_results",
-        ),
-        ("0900", "49 00", "7E8 06 49 00 54 40 00 00 00", "vehicle"),
+fn a_list_of_what_there_is_with_another_length_is_asked_for_again() {
+    let of_car: [(&str, &[u8], &str); 5] = [
+        ("0100", &[0x41, 0x00], "live"),
+        ("0120", &[0x41, 0x20], "live"),
+        ("020000", &[0x42, 0x00, 0x00], "freeze_frame"),
+        ("0600", &[0x46, 0x00], "test_results"),
+        ("0900", &[0x49, 0x00], "vehicle"),
     ];
-    for (request, start, whole, part) in of_car {
-        let bytes = start.split(' ').count() + 1;
-        let short = format!("7E8 0{bytes} {start} 40 00 00 00 00 00");
-        let short = &short[..whole.len()];
-        let first = |car: Late| (1..=2).fold(car, |car, nth| car.answer(request, nth, &end(short)));
-        let healthy = clean_with(&[]);
-        let sent = healthy.sent();
-        let healthy = full_with(vec![healthy], &[]);
-        let asked = count(&sent, request);
-        let car = first(clean_with(&[]));
-        let sent = car.sent();
-        let found = full_with(vec![car], &[]);
-        assert_eq!(found[part]["state"], "whole", "{request}: {}", found[part]);
-        let ids = |full: &Value| full[part]["data"].as_array().unwrap().len();
-        assert_eq!(ids(&found), ids(&healthy), "{request}");
-        assert!(count(&sent, request) <= asked + 2, "{request}");
+    let healthy = clean_with(&[]);
+    let sent = healthy.sent();
+    let healthy = full_with(vec![healthy], &[]);
+    for (request, start, part) in of_car {
+        let lengths = [&[][..], &[0x40], &[0x40, 0, 0], &[0x40, 0, 0, 0, 1]];
+        for (data, wrong_times) in lengths.into_iter().flat_map(|data| [(data, 1), (data, 2)]) {
+            let wrong = end(&message("7E8", &[start, data].concat()));
+            let car = clean_with(&[]);
+            let car = (1..=wrong_times).fold(car, |car, nth| car.answer(request, nth, &wrong));
+            let again = car.sent();
+            let found = full_with(vec![car], &[]);
+            let what = format!("{request} {data:02X?} {wrong_times}");
+            assert_eq!(found[part]["state"], "whole", "{what}: {}", found[part]);
+            let ids = |full: &Value| full[part]["data"].as_array().unwrap().len();
+            assert_eq!(ids(&found), ids(&healthy), "{what}");
+            assert!(
+                count(&again, request) <= count(&sent, request) + 2,
+                "{what}"
+            );
+            // One such answer costs no connection.
+            if wrong_times == 1 {
+                assert_eq!(count(&again, "ATZ"), count(&sent, "ATZ"), "{what}");
+            }
+        }
     }
+    // Filler behind the four is no part of it.
+    let filled = clean_with(&[("0900", "7E8 07 49 00 54 40 00 00 AA")]);
+    let again = filled.sent();
+    assert_eq!(full_with(vec![filled], &[])["vehicle"]["state"], "whole");
+    assert_eq!(count(&again, "0900"), count(&sent, "0900"));
     // A unit that has no other gets no more than the limit of one question.
     let car = clean_with(&[("0900", "7E8 03 49 00 40 00 00 00 00")]);
     let sent = car.sent();
@@ -475,11 +622,12 @@ fn a_code_with_two_states_in_one_answer_is_not_certain() {
     assert_eq!(found["ok"], false, "{found}");
     assert_eq!(states(&found), ["01", "08"], "{found}");
     assert!(says(&found["reason"], "more than one state"), "{found}");
-    // Also when one of the two is no state that is shown.
+    assert_eq!(found["notes"], json!([]), "nothing is left out: {found}");
+    // Also when one of the two is no state that is shown otherwise.
     let found = airbag(&[with(0x01), with(0x40)]);
     assert_eq!(
         (&found["ok"], states(&found)),
-        (&json!(false), vec!["01".into()])
+        (&json!(false), vec!["01".into(), "40".into()])
     );
 
     // The same twice is said once, and another failure of the same part is another code.
@@ -490,6 +638,37 @@ fn a_code_with_two_states_in_one_answer_is_not_certain() {
     );
     let found = airbag(&[with(0x01), [0x90, 0x03, 0x56, 0x08]]);
     assert_eq!(found["ok"], true, "{found}");
+}
+
+#[test]
+fn both_states_of_one_answer_stay_whatever_comes_after_it() {
+    let list = |states: &[u8]| {
+        let codes = states.iter().flat_map(|state| [0x90, 0x03, 0x55, *state]);
+        let codes: Vec<u8> = [0x59, 0x02, 0xFF].into_iter().chain(codes).collect();
+        message("652", &codes)
+    };
+    let read = |first: &[u8]| {
+        let car = clean_with(&[(LIST, &list(&[0x01]))]).answer(LIST, 1, &end(&list(first)));
+        value(&read::module_faults(&psa(), Box::new(car), "bsi").unwrap())
+    };
+    for other in [0x08, 0x40] {
+        let found = read(&[0x01, other]);
+        assert_eq!(found["ok"], false, "{found}");
+        assert_eq!(found["codes"][0]["status"], "01", "{found}");
+        assert_eq!(
+            found["seen_once"][0]["status"],
+            format!("{other:02X}"),
+            "{found}"
+        );
+        assert!(says(&found["reason"], "more than one state"), "{found}");
+        assert!(!says(&found["reason"], "has all codes"), "{found}");
+    }
+    // A state that only changed between two answers is that of the two that agree, as before.
+    let found = read(&[0x08]);
+    assert_eq!(
+        (&found["ok"], &found["seen_once"]),
+        (&json!(true), &json!([]))
+    );
 }
 
 #[test]

@@ -7,12 +7,15 @@ use super::file::{FullRead, Part};
 use super::joined;
 use super::meaning::{self, Meant, Ranges, Reply};
 use super::talk::{Answer, Listed, Service, Talk};
-use crate::car::{ElmError, Heard, answered_again, code_of_frame, readiness};
+use crate::car::{
+    ElmError, Heard, VEHICLE_NUMBER, answered_again, code_of_frame, is_vehicle_number, readiness,
+};
 use crate::knowledge::CanId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const LIGHT: u8 = 0x01;
 const FRAME_CODE: u8 = 0x02;
+const DIFFERENT_NUMBERS: &str = "the control units give different vehicle numbers";
 
 /// What was read so far. `None` stands for what the reading did not get to.
 #[derive(Default)]
@@ -30,6 +33,8 @@ struct Asked {
     service: Service,
     listed: Result<Listed, String>,
     answers: Vec<Answer>,
+    /// What units answered that had not listed it. It is no measurement, but it can contradict one.
+    unlisted: Vec<Answer>,
 }
 
 impl Asked {
@@ -43,6 +48,7 @@ impl Asked {
             service,
             listed,
             answers: Vec::new(),
+            unlisted: Vec::new(),
         };
         asked.ask(talk, wanted);
         asked
@@ -55,8 +61,9 @@ impl Asked {
 
     fn ask(&mut self, talk: &mut Talk, wanted: impl Fn(CanId, u8) -> bool) {
         if let Ok(listed) = &self.listed {
-            self.answers
-                .extend(talk.collect(self.service, listed, wanted));
+            let (answers, unlisted) = talk.collect(self.service, listed, wanted);
+            self.answers.extend(answers);
+            self.unlisted.extend(unlisted);
         }
     }
 
@@ -152,7 +159,7 @@ impl Standard {
         let light = self.light.iter().map(|light| light.by_now(heard));
         let count = |one: Answer| Some((one.unit, readiness(&one.data.ok()?).ok()?.codes));
         light
-            .flat_map(|light| light.answers)
+            .flat_map(|light| light.answers.into_iter().chain(light.unlisted))
             .filter_map(count)
             .collect()
     }
@@ -185,7 +192,20 @@ impl Standard {
             });
         }
         if let Some(vehicle) = by_now(&self.vehicle) {
-            full.vehicle = vehicle.part(|one, data| meaning::about(one.id, data));
+            let numbers = vehicle.answers.iter().chain(&vehicle.unlisted);
+            let numbers = numbers.filter(|one| one.id == VEHICLE_NUMBER);
+            let numbers = numbers.filter_map(|one| one.data.clone().ok());
+            let numbers: BTreeSet<Vec<u8>> = numbers.filter(|one| is_vehicle_number(one)).collect();
+            let differ = numbers.len() > 1;
+            full.vehicle = vehicle.part(|one, data| match numbers.contains(data) {
+                true if differ && one.id == VEHICLE_NUMBER => Err(format!(
+                    "{DIFFERENT_NUMBERS}, so it is not known whose car this is"
+                )),
+                _ => meaning::about(one.id, data),
+            });
+            if let Some(reason) = full.vehicle.reason.as_mut().filter(|_| differ) {
+                reason.push_str(&format!("; {DIFFERENT_NUMBERS}"));
+            }
         }
         if let Some(tests) = by_now(&self.tests) {
             full.test_results = tests.part(|one, data| meaning::tests(one.id, data));

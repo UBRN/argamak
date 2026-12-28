@@ -33,6 +33,8 @@ pub struct Readings<C> {
     lists: Vec<Result<Vec<C>, String>>,
     /// Codes that the unit said and that are in none of these lists.
     others: Vec<C>,
+    /// Entries that name one fault in more than one state within one answer. No other answer settles that.
+    torn: Vec<C>,
     /// It said something else that cannot be read whole.
     unclear: bool,
     /// How often the list was asked for. What failed before that is no reading.
@@ -112,6 +114,12 @@ impl Entry for ModuleCode {
     }
 }
 
+/// The entries of one answer that name a fault which stands there in another state as well.
+fn in_two_states<C: Entry>(codes: &[C]) -> Vec<C> {
+    let differs = |a: &&C| codes.iter().any(|b| a.same_fault(b) && *a != b);
+    codes.iter().filter(differs).cloned().collect()
+}
+
 impl<C: Entry> Readings<C> {
     /// `strays` are those that may be this list of this unit.
     pub fn new(
@@ -121,7 +129,7 @@ impl<C: Entry> Readings<C> {
         strays: &[&Stray],
     ) -> Readings<C> {
         let (mut others, mut unclear) = (Vec::new(), false);
-        let (mut lists, mut whole) = (Vec::new(), Vec::new());
+        let (mut lists, mut whole, mut torn) = (Vec::new(), Vec::new(), Vec::new());
         for answer in answers {
             lists.push(answer.and_then(|message| {
                 let codes = C::all_in(&message).map_err(|e| {
@@ -130,7 +138,11 @@ impl<C: Entry> Readings<C> {
                     e.to_string()
                 })?;
                 whole.push(message);
-                Ok(codes.into_iter().filter(C::is_shown).collect())
+                let both = in_two_states(&codes);
+                let shown = |code: &C| code.is_shown() || both.contains(code);
+                let codes = codes.into_iter().filter(shown).collect();
+                torn.extend(both);
+                Ok(codes)
             }));
         }
         for stray in strays {
@@ -139,17 +151,21 @@ impl<C: Entry> Readings<C> {
                 continue;
             }
             match stray.whole().map(C::all_in) {
-                Some(Ok(codes)) => others.extend(codes),
+                Some(Ok(codes)) => {
+                    torn.extend(in_two_states(&codes));
+                    others.extend(codes);
+                }
                 _ => {
                     others.extend(C::readable(stray.sure()));
                     unclear = true;
                 }
             }
         }
-        others.retain(C::is_shown);
+        others.retain(|code| code.is_shown() || torn.contains(code));
         Readings {
             lists,
             others,
+            torn,
             unclear,
             sent,
         }
@@ -161,8 +177,9 @@ impl<C: Entry> Readings<C> {
 
     /// The list that two readings have in common.
     fn agreed(&self) -> Option<&[C]> {
+        let times = |list: &[C], code: &C| list.iter().filter(|one| *one == code).count();
         let same = |a: &[C], b: &[C]| {
-            a.iter().all(|code| b.contains(code)) && b.iter().all(|code| a.contains(code))
+            a.len() == b.len() && a.iter().all(|code| times(a, code) == times(b, code))
         };
         let mut pairs = self
             .whole()
@@ -171,7 +188,7 @@ impl<C: Entry> Readings<C> {
         pairs.find(|(a, b)| same(a, b)).map(|(_, b)| &b[..])
     }
 
-    /// Whether two readings gave the same codes.
+    /// Whether two readings gave the same codes, each of them equally often.
     pub fn settled(&self) -> bool {
         self.agreed().is_some()
     }
@@ -201,13 +218,14 @@ impl<C: Entry> Readings<C> {
         }
         if self.settled() {
             // Its fault is known, and which of the states counts too.
-            seen_once.retain(|one: &C| !codes.iter().any(|code: &C| code.same_fault(one)));
+            let known = |one: &C| codes.iter().any(|code: &C| code.same_fault(one));
+            seen_once.retain(|one: &C| self.torn.contains(one) || !known(one));
         }
         let readings = self.sent;
         let failed = self.lists.iter().rev().find_map(|list| list.as_ref().err());
         let reason = match (self.settled(), self.whole().count()) {
             (true, _) => {
-                let in_one = |code: &&C| times(code) > 0;
+                let in_one = |code: &&C| times(code) > 0 && !self.torn.contains(code);
                 let all: Vec<&C> = codes
                     .iter()
                     .chain(seen_once.iter().filter(in_one))
@@ -271,12 +289,6 @@ fn readings(raw: &[Raw], strays: &[&Stray], unit: CanId) -> Readings<ModuleCode>
     Readings::new(unit, answers.collect(), sent(raw), strays)
 }
 
-/// Whether one answer names a code twice and says something else of it each time.
-fn has_two_states(codes: &[ModuleCode]) -> bool {
-    let differ = |a: &ModuleCode, b: &ModuleCode| a.same_fault(b) && a.status != b.status;
-    codes.iter().any(|a| codes.iter().any(|b| differ(a, b)))
-}
-
 /// Judges the readings of the list of the module that answers as `unit`, and what else it said.
 pub fn module_list(raw: &[Raw], strays: &[Stray], unit: CanId) -> ModuleList {
     let request = Request::module_codes();
@@ -305,7 +317,7 @@ pub fn module_list(raw: &[Raw], strays: &[Stray], unit: CanId) -> ModuleList {
             doubtful(&codes)
         ));
     }
-    if lists().any(|(_, codes)| has_two_states(&codes)) {
+    if lists().any(|(_, codes)| !in_two_states(&codes).is_empty()) {
         reasons.push(
             "the module gave a code with more than one state in one answer, so its state is not known"
                 .into(),
@@ -313,7 +325,9 @@ pub fn module_list(raw: &[Raw], strays: &[Stray], unit: CanId) -> ModuleList {
     }
     judged.reason = (!reasons.is_empty()).then(|| reasons.join("; "));
     let left_out = |(_, codes): (u8, Vec<ModuleCode>)| {
-        let out = |code: &&ModuleCode| !code.active && !code.stored && !code.doubtful;
+        let torn = in_two_states(&codes);
+        let shown = |code: &ModuleCode| code.is_shown() || code.doubtful || torn.contains(code);
+        let out = |code: &&ModuleCode| !shown(code);
         codes.iter().filter(out).count()
     };
     let unread = raw.iter().map(|one| match one {

@@ -253,20 +253,21 @@ impl<'a> Talk<'a> {
         }
     }
 
-    /// Asks for everything that was listed and is wanted. Only the units that listed it count.
+    /// Asks for everything that was listed and is wanted. Only the units that listed it count; what others
+    /// answered as well is given apart.
     pub fn collect(
         &mut self,
         service: Service,
         listed: &Listed,
         wanted: impl Fn(CanId, u8) -> bool,
-    ) -> Vec<Answer> {
+    ) -> (Vec<Answer>, Vec<Answer>) {
         let mut units: BTreeMap<u8, Vec<CanId>> = BTreeMap::new();
         for (&unit, ids) in &listed.ids {
             for &id in ids.iter().filter(|id| wanted(unit, **id)) {
                 units.entry(id).or_default().push(unit);
             }
         }
-        let mut found = Vec::new();
+        let (mut found, mut unlisted) = (Vec::new(), Vec::new());
         for (id, units) in units {
             let mut answers = self.ask(&service.request(id));
             for unit in units {
@@ -279,7 +280,11 @@ impl<'a> Talk<'a> {
                 };
                 found.push(Answer { unit, id, data });
             }
+            for (unit, answer) in answers.into_iter().flatten() {
+                let data = service.data(id, answer).map_err(|e| e.to_string());
+                unlisted.push(Answer { unit, id, data });
+            }
         }
-        found
+        (found, unlisted)
     }
 }

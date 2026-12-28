@@ -124,12 +124,12 @@ The MCP server takes its target from its start arguments. A client cannot switch
 Lost characters, a late answer or two lines that ran together change a list, and an empty list looks like good news. So a
 list counts only when all of this is true:
 
-- **Two readings are the same:** the same codes, in any order, and for a module with the same whole status byte.
+- **Two readings are the same:** the same codes, each equally often, in any order, and for a module with the same whole status byte.
 - **Everybody gave it.** For the standard lists that is the engine unit and every unit that the command has heard from.
   A unit that only answered a request for it alone is not expected there.
 - **Each of the two fits in itself:** length, count, sender and status bits. A code whose status has none of the bits asked
   for, and bits that the module says it does not support, makes the list incomplete. So does a module that names one code
-  twice in one answer, with two states.
+  twice in one answer, with two states; both are shown, whatever a later answer says.
 - **Nothing speaks against it.** Evidence against a list is a code that came, but not in two readings, or out of turn,
   and anything else the unit sent that cannot be read whole. Two equal readings do not outvote it. An error of the adapter or
   of the connection behind the last answer counts against all three standard lists. There are two exceptions.
@@ -141,6 +141,9 @@ list counts only when all of this is true:
 
 Otherwise the list is not known. Codes that two readings had are then shown as an incomplete list, and codes that came once
 apart from them (`seen_once`), with the reason.
+
+The name of a module code, such as B1234-11, follows the usual way of writing. A maker may use another; the three bytes
+beside the name are what the module sent.
 
 **How often it is read.** The three standard lists are read one after the other and then all again, so that a late answer to
 one of them meets a question for another and is noticed. Between two readings Argamak listens for two seconds. A third
@@ -171,8 +174,8 @@ the damage are shown as seen once. When it shows only that something was said, t
   answer is right. What hangs on it goes too: the values that need this scale, the values of a freeze frame when the code it
   was kept for is taken back, and the decoded settings when it was the identification. A full reading keeps the bytes of
   what hangs on it, without a meaning.
-- **A vehicle number is 17 of the letters and digits that such numbers have.** Of anything else the bytes are kept, and it
-  is said that nobody knows whose car this is. The check digit is not looked at: only some countries use it.
+- **A vehicle number from service 09 is 17 of the letters and digits that such numbers have,** and all units give the same
+  one. Of anything else the bytes are kept, and it is said that nobody knows whose car this is. The check digit is not looked at: only some countries use it.
 
 ### Limits of one question and of one command
 

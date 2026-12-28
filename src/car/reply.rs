@@ -122,16 +122,17 @@ pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmEr
             [0x7F, about, BUSY] if about == service => busy = true,
             [0x7F, about, code] if about == service => answer = Some(Err(ElmError::Negative(code))),
             [first, ref rest @ ..] if first == positive && rest.starts_with(echo) => {
-                if needs_data && rest.len() == echo.len() {
+                let is_offer = is_offer(sent);
+                if needs_data && !is_offer && rest.len() == echo.len() {
                     return Err(ElmError::Empty);
                 }
                 let header = echo.len().saturating_add(1);
                 let message = without_filler(service, header, message);
-                // Whoever asks for more goes by such a list, so a short one must not pass for an answer.
-                let short = is_offer(sent) && message.len() < header.saturating_add(4);
-                answer = Some(match short {
-                    true => Err(ElmError::Truncated),
-                    false => Ok(message),
+                // Whoever asks for more goes by such a list, so nothing else must pass for one.
+                answer = Some(match message.len().cmp(&header.saturating_add(4)) {
+                    std::cmp::Ordering::Less if is_offer => Err(ElmError::Truncated),
+                    std::cmp::Ordering::Greater if is_offer => Err(ElmError::Garbled),
+                    _ => Ok(message),
                 });
             }
             _ => return Err(ElmError::Mismatch),

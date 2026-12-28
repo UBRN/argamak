@@ -154,7 +154,10 @@ pub fn module_faults(f: &ModuleFaults) -> (String, bool) {
         let flags = flags
             .into_iter()
             .filter_map(|(set, word)| set.then_some(word));
-        let flags = flags.collect::<Vec<_>>().join(", ");
+        let flags = match flags.collect::<Vec<_>>().join(", ") {
+            none if none.is_empty() => "neither active nor stored".to_owned(),
+            flags => flags,
+        };
         say!(
             out,
             "{} ({}): {flags} (status {}){once}",
