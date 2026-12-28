@@ -1,8 +1,10 @@
 //! Standard OBD-II: the first question to the whole car, and which unit offers which value. The
 //! engine unit is part of every car, so a result without it is never called complete.
 
+use super::report::Open;
 use crate::car::{
-    self, Answers, Config, ENGINE, Elm, ElmError, Question, Request, Stray, answered_again,
+    self, Answers, Config, ENGINE, Elm, ElmError, Memory, Question, Request, Stray, answered_again,
+    start_in,
 };
 use crate::common::Source;
 use crate::knowledge::CanId;
@@ -48,6 +50,30 @@ pub struct Obd {
     pub units: BTreeMap<CanId, Option<String>>,
     /// What was listed, by the parameter before each range.
     listed: BTreeMap<u8, Result<Listed, String>>,
+}
+
+/// How the last tries to connect went. One count holds for everything that a command asks the whole car.
+#[derive(Clone, Default)]
+pub struct Tries {
+    /// How many have failed, one right after the other.
+    pub failed: u8,
+    /// What went wrong last.
+    pub cause: String,
+}
+
+impl Tries {
+    /// Makes a connection on which the car has answered.
+    pub fn connect(&mut self, config: &Config, open: Open, memory: &Memory) -> Result<Obd, String> {
+        let obd = open().and_then(|link| Obd::connect(config, start_in(link, memory)?.0));
+        match &obd {
+            Ok(_) => self.failed = 0,
+            Err(reason) => {
+                self.failed = self.failed.saturating_add(1);
+                self.cause.clone_from(reason);
+            }
+        }
+        obd
+    }
 }
 
 fn bitmap(answer: Result<Vec<u8>, ElmError>) -> Result<[u8; 4], ElmError> {

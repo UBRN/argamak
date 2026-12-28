@@ -2,8 +2,8 @@
 
 use super::error::ElmError;
 use super::guard::FAULT_MASK;
-use crate::common::fault_code;
-use serde::Serialize;
+use crate::common::{fault_code, hex};
+use serde::{Serialize, Serializer};
 
 /// Fault codes from one positive reply to service 03, 07 or 0A on CAN: the
 /// service, a count, and exactly that many two-byte codes.
@@ -31,8 +31,9 @@ pub fn decode_codes(message: &[u8]) -> Result<Vec<String>, ElmError> {
 /// A fault code of one module, with the status bits that were asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModuleCode {
-    /// The code and its failure type as the module sends them.
-    #[serde(skip)]
+    /// The code and its failure type as the module sends them. They always stand beside the name: a maker
+    /// may write its codes in another way, and then only the bytes are right.
+    #[serde(rename = "raw", serialize_with = "as_hex")]
     pub bytes: [u8; 3],
     /// The code with its failure type, such as "B1003-55".
     pub code: String,
@@ -46,6 +47,10 @@ pub struct ModuleCode {
     /// knows whether the code is active or stored.
     #[serde(skip)]
     pub doubtful: bool,
+}
+
+fn as_hex<S: Serializer>(bytes: &[u8; 3], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&hex(bytes))
 }
 
 /// One positive reply to service 19 02: the status bits the module reports at

@@ -65,7 +65,7 @@ pub fn full_read(
     if answers {
         reading.lists.read(&mut next);
         reading.save()?;
-        let mut talk = Talk::new(config, &mut next, &memory);
+        let mut talk = Talk::new(config, &mut next, &memory, reading.lists.tries.clone());
         for step in Standard::STEPS {
             step(&mut reading.standard, &mut talk);
             reading.save()?;
@@ -165,6 +165,7 @@ impl<'a> Reading<'a> {
 
     fn save(&mut self) -> Result<(), String> {
         let heard = self.memory.heard();
+        self.lists.counts = self.standard.counts(&heard);
         self.full.judge_lists(&self.lists, &heard);
         self.standard.judge(&mut self.full, &heard);
         for (read, (module, codes)) in self.full.modules.iter_mut().zip(&self.modules) {

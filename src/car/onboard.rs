@@ -26,6 +26,8 @@ pub struct Readiness {
 }
 
 const ALWAYS: [&str; 3] = ["misfire", "fuel system", "components"];
+/// One place stands for both, and does not tell which of them the car has.
+const GAS_OR_VALVES: &str = "exhaust gas recirculation and/or variable valve timing";
 const SPARK: [Option<&str>; 8] = [
     Some("catalyst"),
     Some("heated catalyst"),
@@ -35,7 +37,7 @@ const SPARK: [Option<&str>; 8] = [
     Some("particulate filter"),
     Some("oxygen sensor"),
     Some("oxygen sensor heater"),
-    Some("exhaust gas recirculation"),
+    Some(GAS_OR_VALVES),
 ];
 const COMPRESSION: [Option<&str>; 8] = [
     Some("hydrocarbon catalyst"),
@@ -45,7 +47,7 @@ const COMPRESSION: [Option<&str>; 8] = [
     None,
     Some("exhaust gas sensor"),
     Some("particulate filter"),
-    Some("exhaust gas recirculation"),
+    Some(GAS_OR_VALVES),
 ];
 
 /// The four data bytes of parameter 01.
@@ -100,8 +102,21 @@ pub struct TestResult {
     pub value: i32,
     pub min: i32,
     pub max: i32,
-    /// `null` when the test has not run: then all three are zero.
+    /// `null` when nobody can say, for `reason`.
     pub passed: Option<bool>,
+    pub reason: Option<&'static str>,
+}
+
+/// Whether a test was passed, or why that is not known.
+fn verdict(scaling: u8, value: i32, min: i32, max: i32) -> Result<bool, &'static str> {
+    match scaling {
+        _ if (value, min, max) == (0, 0, 0) => Err("the test has not run"),
+        0x00 | 0xFF => {
+            Err("the standard gives this scaling no meaning, so nobody knows what the numbers are")
+        }
+        _ if min > max => Err("the lower limit is above the upper one, so one of them is wrong"),
+        _ => Ok((min..=max).contains(&value)),
+    }
 }
 
 /// The data of one reply to service 06, from the monitor on: records of nine bytes, each with the
@@ -136,13 +151,15 @@ pub fn test_results(monitor: u8, data: &[u8]) -> Result<Vec<TestResult>, ElmErro
             number(min, min_low),
             number(max, max_low),
         );
+        let verdict = verdict(scaling, value, min, max);
         Ok(TestResult {
             test: hex(&[test]),
             scaling: hex(&[scaling]),
             value,
             min,
             max,
-            passed: ((value, min, max) != (0, 0, 0)).then(|| (min..=max).contains(&value)),
+            passed: verdict.ok(),
+            reason: verdict.err(),
         })
     };
     records.iter().map(one).collect()
@@ -152,6 +169,8 @@ pub fn test_results(monitor: u8, data: &[u8]) -> Result<Vec<TestResult>, ElmErro
 #[derive(Clone, Copy)]
 enum Written {
     Text,
+    /// Text in which every space counts: two calibrations may differ in nothing else.
+    Exact,
     Digits,
     /// Counters of two bytes.
     Counts,
@@ -160,8 +179,8 @@ enum Written {
 /// The name, the bytes of one item, and how it is written.
 fn kind_of(kind: u8) -> Option<(&'static str, usize, Written)> {
     Some(match kind {
-        0x02 => ("vehicle number (VIN)", 17, Written::Text),
-        0x04 => ("calibration", 16, Written::Text),
+        VEHICLE_NUMBER => ("vehicle number (VIN)", 17, Written::Text),
+        0x04 => ("calibration", 16, Written::Exact),
         0x06 => ("calibration checksum", 4, Written::Digits),
         0x08 | 0x0B => ("how often the self-tests ran", 2, Written::Counts),
         0x0A => ("name of the control unit", 20, Written::Text),
@@ -170,14 +189,23 @@ fn kind_of(kind: u8) -> Option<(&'static str, usize, Written)> {
     })
 }
 
-/// Letters as a car sends them, without what fills the rest.
+/// Letters as a car sends them.
 fn letters(bytes: &[u8]) -> String {
     let shown = |&b: &u8| match b {
         b' '..=b'~' => char::from(b),
         _ => ' ',
     };
-    let text: String = bytes.iter().map(shown).collect();
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    bytes.iter().map(shown).collect()
+}
+
+/// The kind of vehicle information that says whose car it is.
+pub const VEHICLE_NUMBER: u8 = 0x02;
+
+/// Whether this is the data of a vehicle number: one item, made of 17 of the letters and digits that such
+/// numbers have (ISO 3779).
+pub fn is_vehicle_number(data: &[u8]) -> bool {
+    let fits = |b: &u8| matches!(b, b'0'..=b'9' | b'A'..=b'Z') && !b"IOQ".contains(b);
+    matches!(data, [1, number @ ..] if number.len() == 17 && number.iter().all(fits))
 }
 
 /// The name and the items of one kind of vehicle information, from the data of a reply to service 09: a
@@ -194,7 +222,15 @@ pub fn info(kind: u8, data: &[u8]) -> Result<Option<(&'static str, Vec<String>)>
         std::cmp::Ordering::Equal => {}
     }
     let item = |bytes: &[u8]| match written {
-        Written::Text => letters(bytes),
+        // Without what fills the rest.
+        Written::Text => {
+            let text = letters(bytes);
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+        Written::Exact => {
+            let end = bytes.iter().rposition(|byte| *byte != 0);
+            letters(end.and_then(|end| bytes.get(..=end)).unwrap_or_default())
+        }
         Written::Digits => hex(bytes).replace(' ', ""),
         Written::Counts => bytes
             .iter()
@@ -234,6 +270,19 @@ mod tests {
         assert_eq!(diesel.monitors.len(), 4);
         assert_eq!(readiness(&[0, 0, 0]), Err(ElmError::Truncated));
         assert_eq!(readiness(&[0; 5]), Err(ElmError::Garbled));
+    }
+
+    #[test]
+    fn one_place_stands_for_the_exhaust_gas_and_for_the_valves() {
+        for (kind, open) in [(0x07, 0x80), (0x0F, 0x00)] {
+            let found = readiness(&[0x00, kind, 0x80, open]).unwrap();
+            let last = found.monitors.last().unwrap();
+            assert_eq!(
+                last.name,
+                "exhaust gas recirculation and/or variable valve timing"
+            );
+            assert_eq!(last.complete, open == 0);
+        }
     }
 
     #[test]

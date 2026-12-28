@@ -1,9 +1,13 @@
 //! A simulated car on a slow link. Time passes on it only as somebody waits, so nothing here sleeps, and
 //! what comes three seconds late is still three seconds late.
 
+use super::{car, psa};
 use argamak::common::Source;
 use argamak::link::sim::Simulator;
 use argamak::link::{Line, Transport};
+use argamak::read;
+use serde::Serialize;
+use serde_json::Value;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -138,4 +142,37 @@ pub fn when(sent: &Times, command: &str) -> Vec<Duration> {
     let sent = sent.lock().unwrap();
     let times = sent.iter().filter(|(_, line)| line == command);
     times.map(|(at, _)| *at).collect()
+}
+
+pub fn value(found: &impl Serialize) -> Value {
+    serde_json::to_value(found).unwrap()
+}
+
+/// A car without any code that also gives these answers.
+pub fn clean_with(answers: &[(&str, &str)]) -> Late {
+    let none = [
+        ("03", NONE),
+        ("07", NONE_PENDING),
+        ("0A", NONE_PERMANENT),
+        // The light is off, and no code is counted.
+        ("0101", "7E8 06 41 01 00 07 65 04 00"),
+        // A car without a code keeps no frame.
+        ("020200", "7E8 05 42 02 00 00 00 00 00"),
+    ];
+    Late::new(car(&[&none[..], answers].concat()))
+}
+
+/// Gives one connection after the other, and then no more.
+pub fn one_by_one(cars: Vec<Late>) -> impl FnMut() -> Result<Box<dyn Transport>, String> {
+    let mut cars = cars.into_iter();
+    move || match cars.next() {
+        Some(car) => Ok(Box::new(car)),
+        None => Err("the adapter is gone".into()),
+    }
+}
+
+pub fn full_with(cars: Vec<Late>, modules: &[&str]) -> Value {
+    let modules: Vec<String> = modules.iter().map(|name| (*name).to_owned()).collect();
+    let mut open = one_by_one(cars);
+    value(&read::full_read(&psa(), &modules, &mut open, &mut |_| Ok(())).unwrap())
 }

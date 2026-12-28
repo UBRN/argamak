@@ -122,8 +122,11 @@ fn modules_are_identified_and_give_their_fault_codes() {
     let text = run(&with(&["dtc", "--module", "abs"]));
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("source: simulator"), "{text}");
-    assert!(text.contains("C1234-56: active now, stored"), "{text}");
-    assert!(text.contains("U0100-00: stored"), "{text}");
+    assert!(
+        text.contains("C1234-56 (52 34 56): active now, stored"),
+        "{text}"
+    );
+    assert!(text.contains("U0100-00 (C1 00 00): stored"), "{text}");
     let none = run(&with(&["dtc", "--module", "airbag"]));
     assert!(String::from_utf8_lossy(&none.stdout).contains("no codes"));
 

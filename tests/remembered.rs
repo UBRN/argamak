@@ -9,10 +9,9 @@ use argamak::link::{Line, Transport};
 use argamak::read::{self, About, FullRead};
 use common::ivi::f080;
 use common::late::{
-    LIST, Late, NONE, NONE_PENDING, NONE_PERMANENT, P0171, Times, count, end, when,
+    LIST, Late, NONE, P0171, Times, clean_with, count, end, full_with, one_by_one, value, when,
 };
 use common::{car, psa, scratch};
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::io;
 use std::time::Duration;
@@ -21,43 +20,12 @@ const ENGINE: &str = "7E8 06 41 00 9E 3E 80 01 00";
 const BOTH: &str = "7E8 06 41 00 9E 3E 80 01 00\r7E9 06 41 00 80 00 00 00 00";
 const LISTS: [&str; 3] = ["stored", "pending", "permanent"];
 
-fn value(found: &impl Serialize) -> Value {
-    serde_json::to_value(found).unwrap()
-}
-
-/// A car without any code that also gives these answers.
-fn clean_with(answers: &[(&str, &str)]) -> Late {
-    let none = [
-        ("03", NONE),
-        ("07", NONE_PENDING),
-        ("0A", NONE_PERMANENT),
-        // A car without a code keeps no frame.
-        ("020200", "7E8 05 42 02 00 00 00 00 00"),
-    ];
-    Late::new(car(&[&none[..], answers].concat()))
-}
-
 fn clean() -> Late {
     clean_with(&[])
 }
 
-/// Gives one connection after the other, and then no more.
-fn one_by_one(cars: Vec<Late>) -> impl FnMut() -> Result<Box<dyn Transport>, String> {
-    let mut cars = cars.into_iter();
-    move || match cars.next() {
-        Some(car) => Ok(Box::new(car)),
-        None => Err("the adapter is gone".into()),
-    }
-}
-
 fn full(cars: Vec<Late>) -> Value {
     full_with(cars, &[])
-}
-
-fn full_with(cars: Vec<Late>, modules: &[&str]) -> Value {
-    let modules: Vec<String> = modules.iter().map(|name| (*name).to_owned()).collect();
-    let mut open = one_by_one(cars);
-    value(&read::full_read(&psa(), &modules, &mut open, &mut |_| Ok(())).unwrap())
 }
 
 /// What is in the file at the first step at which `reached` is true. The reading is broken off there.

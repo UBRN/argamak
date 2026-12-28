@@ -2,7 +2,8 @@
 
 use super::talk::{Answer, Listed};
 use crate::car::{
-    ElmError, Readiness, TestResult, code_of_frame, info, readiness, test_results, value_of,
+    ElmError, Readiness, TestResult, VEHICLE_NUMBER, code_of_frame, info, is_vehicle_number,
+    readiness, test_results, value_of,
 };
 use crate::common::hex;
 use crate::knowledge::CanId;
@@ -79,6 +80,12 @@ pub fn tests(monitor: u8, data: &[u8]) -> Meant {
 }
 
 pub fn about(kind: u8, data: &[u8]) -> Meant {
+    if kind == VEHICLE_NUMBER && !is_vehicle_number(data) {
+        return Err(
+            "this is not one vehicle number of 17 letters and digits, so it is not known whose car this is"
+                .into(),
+        );
+    }
     let found = info(kind, data).map_err(|e| e.to_string())?;
     Ok(found.map(|(name, items)| Meaning::Info { name, items }))
 }

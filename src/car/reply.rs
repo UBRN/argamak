@@ -61,6 +61,11 @@ fn without_filler(service: u8, header: usize, mut message: Vec<u8>) -> Vec<u8> {
     message
 }
 
+/// Whether a request asks for the list of what a unit offers.
+pub(super) fn is_offer(sent: &[u8]) -> bool {
+    matches!(sent, [0x01 | 0x02 | 0x06 | 0x09, id, ..] if id.is_multiple_of(0x20))
+}
+
 /// How the answer to a request begins: the service, and the bytes after it that the unit repeats. `None`
 /// for a request that is cut off.
 fn beginning(sent: &[u8]) -> Option<(u8, &[u8])> {
@@ -121,7 +126,13 @@ pub fn match_reply(sent: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec<u8>, ElmEr
                     return Err(ElmError::Empty);
                 }
                 let header = echo.len().saturating_add(1);
-                answer = Some(Ok(without_filler(service, header, message)));
+                let message = without_filler(service, header, message);
+                // Whoever asks for more goes by such a list, so a short one must not pass for an answer.
+                let short = is_offer(sent) && message.len() < header.saturating_add(4);
+                answer = Some(match short {
+                    true => Err(ElmError::Truncated),
+                    false => Ok(message),
+                });
             }
             _ => return Err(ElmError::Mismatch),
         }

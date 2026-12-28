@@ -3,7 +3,7 @@
 
 use super::stray::Stray;
 use crate::knowledge::CanId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Default)]
@@ -15,6 +15,8 @@ pub struct Heard {
     pub strays: Vec<Stray>,
     /// What a person has to know about the adapter.
     pub notes: Vec<String>,
+    /// What each unit said that it offers, by the request for that list.
+    offers: BTreeMap<(CanId, Vec<u8>), [u8; 4]>,
 }
 
 /// Every connection that was started with it writes down here what it hears, at once.
@@ -30,6 +32,15 @@ impl Memory {
     /// The control units that were heard until now.
     pub fn units(&self) -> BTreeSet<CanId> {
         self.lock().units.clone()
+    }
+
+    /// The last list that this unit gave to such a request, on whatever connection.
+    pub(super) fn offered(&self, unit: CanId, list: &[u8]) -> Option<[u8; 4]> {
+        self.lock().offers.get(&(unit, list.to_vec())).copied()
+    }
+
+    pub(super) fn add_offer(&self, unit: CanId, list: &[u8], bits: [u8; 4]) {
+        self.lock().offers.insert((unit, list.to_vec()), bits);
     }
 
     fn lock(&self) -> MutexGuard<'_, Heard> {

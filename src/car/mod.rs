@@ -41,7 +41,10 @@ pub use frames::{Replies, parse_reply};
 pub use guard::{FAULT_MASK, Refused, Request};
 pub use memory::{Heard, Memory};
 pub use module::{Closed, ENGINE, Raw, Session, Unread, taken_back};
-pub use onboard::{Readiness, TestResult, code_of_frame, info, readiness, test_results};
+pub use onboard::{
+    Readiness, TestResult, VEHICLE_NUMBER, code_of_frame, info, is_vehicle_number, readiness,
+    test_results,
+};
 pub use question::{Answers, Question};
 #[cfg(not(target_family = "wasm"))]
 pub use recording::Recording;

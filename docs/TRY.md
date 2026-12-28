@@ -57,8 +57,8 @@ A profile describes a family of cars. This one reads the codes of the brake modu
 
     source: simulator
     profile: psa-aee2010, module: abs, session: default, status mask 09
-    C1234-56: active now, stored (status 09)
-    U0100-00: stored (status 08)
+    C1234-56 (52 34 56): active now, stored (status 09)
+    U0100-00 (C1 00 00): stored (status 08)
 
 Above the result stands one more line: the brakes are a unit for safety, so their list is read twice at most.
 

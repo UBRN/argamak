@@ -7,8 +7,9 @@ use super::file::{FullRead, Part};
 use super::joined;
 use super::meaning::{self, Meant, Ranges, Reply};
 use super::talk::{Answer, Listed, Service, Talk};
-use crate::car::{ElmError, Heard, answered_again, code_of_frame};
+use crate::car::{ElmError, Heard, answered_again, code_of_frame, readiness};
 use crate::knowledge::CanId;
+use std::collections::BTreeMap;
 
 const LIGHT: u8 = 0x01;
 const FRAME_CODE: u8 = 0x02;
@@ -122,6 +123,7 @@ impl Standard {
             parts.light = Some(light);
         },
         |parts, talk| {
+            talk.begin_part();
             let listed = match &parts.light {
                 Some(light) => light.listed.clone(),
                 None => talk.list(Service::Live),
@@ -144,6 +146,16 @@ impl Standard {
         |parts, talk| parts.vehicle = Some(Asked::all(talk, Service::VehicleInfo)),
         |parts, talk| parts.tests = Some(Asked::all(talk, Service::TestResults)),
     ];
+
+    /// How many stored codes each unit counts beside its warning light, as far as that is known by now.
+    pub fn counts(&self, heard: &Heard) -> BTreeMap<CanId, u8> {
+        let light = self.light.iter().map(|light| light.by_now(heard));
+        let count = |one: Answer| Some((one.unit, readiness(&one.data.ok()?).ok()?.codes));
+        light
+            .flat_map(|light| light.answers)
+            .filter_map(count)
+            .collect()
+    }
 
     /// Puts down what each part is worth by now.
     pub fn judge(&self, full: &mut FullRead, heard: &Heard) {

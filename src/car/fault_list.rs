@@ -159,15 +159,26 @@ impl<C: Entry> Readings<C> {
         self.lists.iter().flatten()
     }
 
-    /// Whether two readings gave the same codes.
-    pub fn settled(&self) -> bool {
+    /// The list that two readings have in common.
+    fn agreed(&self) -> Option<&[C]> {
         let same = |a: &[C], b: &[C]| {
             a.iter().all(|code| b.contains(code)) && b.iter().all(|code| a.contains(code))
         };
-        let pairs = self.whole().enumerate();
-        pairs
-            .flat_map(|(at, a)| self.whole().skip(at.saturating_add(1)).map(move |b| (a, b)))
-            .any(|(a, b)| same(a, b))
+        let mut pairs = self
+            .whole()
+            .enumerate()
+            .flat_map(|(at, a)| self.whole().skip(at.saturating_add(1)).map(move |b| (a, b)));
+        pairs.find(|(a, b)| same(a, b)).map(|(_, b)| &b[..])
+    }
+
+    /// Whether two readings gave the same codes.
+    pub fn settled(&self) -> bool {
+        self.agreed().is_some()
+    }
+
+    /// How many entries that list has. Two faults can have the same code, and then it stands there twice.
+    pub fn length(&self) -> Option<usize> {
+        self.agreed().map(<[C]>::len)
     }
 
     /// Whether one more reading could settle it: that takes one good list to compare with.
@@ -260,6 +271,12 @@ fn readings(raw: &[Raw], strays: &[&Stray], unit: CanId) -> Readings<ModuleCode>
     Readings::new(unit, answers.collect(), sent(raw), strays)
 }
 
+/// Whether one answer names a code twice and says something else of it each time.
+fn has_two_states(codes: &[ModuleCode]) -> bool {
+    let differ = |a: &ModuleCode, b: &ModuleCode| a.same_fault(b) && a.status != b.status;
+    codes.iter().any(|a| codes.iter().any(|b| differ(a, b)))
+}
+
 /// Judges the readings of the list of the module that answers as `unit`, and what else it said.
 pub fn module_list(raw: &[Raw], strays: &[Stray], unit: CanId) -> ModuleList {
     let request = Request::module_codes();
@@ -287,6 +304,12 @@ pub fn module_list(raw: &[Raw], strays: &[Stray], unit: CanId) -> ModuleList {
              ({reported:02X}), so it is not known whether they are active or stored: {}",
             doubtful(&codes)
         ));
+    }
+    if lists().any(|(_, codes)| has_two_states(&codes)) {
+        reasons.push(
+            "the module gave a code with more than one state in one answer, so its state is not known"
+                .into(),
+        );
     }
     judged.reason = (!reasons.is_empty()).then(|| reasons.join("; "));
     let left_out = |(_, codes): (u8, Vec<ModuleCode>)| {

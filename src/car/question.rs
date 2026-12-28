@@ -12,7 +12,7 @@ use super::frames::{self, Doubt};
 use super::guard::Request;
 use super::module::ENGINE;
 use super::remains::{Remains, hex, refusals, remains};
-use super::reply::{BUSY, is_filler, match_reply, may_answer};
+use super::reply::{BUSY, is_filler, is_offer, match_reply, may_answer};
 use super::sensors::bitmap_has;
 use crate::common::{Instant, sleep};
 use crate::knowledge::CanId;
@@ -155,11 +155,6 @@ fn is_live(sent: &[u8]) -> bool {
     matches!(sent, [0x01, id, ..] if !id.is_multiple_of(0x20))
 }
 
-/// Whether a request asks for the list of what a unit offers.
-fn is_offer(sent: &[u8]) -> bool {
-    matches!(sent, [0x01 | 0x02 | 0x06 | 0x09, id, ..] if id.is_multiple_of(0x20))
-}
-
 /// The request for the list that says whether a unit offers this.
 fn list_with(sent: &[u8]) -> Option<(Vec<u8>, u8)> {
     let [service @ (0x01 | 0x02 | 0x06 | 0x09), id, rest @ ..] = sent else {
@@ -218,12 +213,11 @@ impl<T: Transport + ?Sized> Elm<T> {
     fn offers(&self, id: CanId, sent: &[u8]) -> Option<bool> {
         let Some((list, wanted)) = list_with(sent) else {
             // Who has answered the first question answers it again.
-            let answered = self.offers.contains_key(&(id, sent.to_vec()));
-            return answered.then_some(true);
+            return self.memory.offered(id, sent).map(|_| true);
         };
         let base = *list.get(1)?;
-        let bits = self.offers.get(&(id, list))?;
-        Some(bitmap_has(base, *bits, wanted))
+        let bits = self.memory.offered(id, &list)?;
+        Some(bitmap_has(base, bits, wanted))
     }
 
     /// Asks one unit within the question that was begun; `again` is false when it may be asked once only.
@@ -299,8 +293,9 @@ impl<T: Transport + ?Sized> Elm<T> {
                     .ok()
                     .and_then(|answer| answer.get(sent.len()..));
                 let bits = bits.and_then(|bits| <[u8; 4]>::try_from(bits).ok());
-                self.offers
-                    .extend(bits.map(|bits| ((*id, sent.clone()), bits)));
+                if let Some(bits) = bits {
+                    self.memory.add_offer(*id, &sent, bits);
+                }
             }
         }
         Ok(answers)
@@ -344,13 +339,18 @@ impl<T: Transport + ?Sized> Elm<T> {
         }
         // Two lines can run together, and then one unit is missing and another has its value. That is
         // ruled out when everybody has a line who may have something to say.
-        let silent = self.heard_from.iter().copied();
+        let is_value = list_with(sent).is_some_and(|(_, id)| !id.is_multiple_of(0x20));
+        let silent = self.memory.units().into_iter();
         let silent = silent.filter(|id| only.is_none() && !parsed.replies.contains_key(id));
-        let silent: Vec<(CanId, Option<bool>)> =
-            silent.map(|id| (id, self.offers(id, sent))).collect();
+        let silent = silent.map(|id| (id, self.offers(id, sent)));
+        // Of a unit that has said nothing on this connection only a value counts that it offered before.
+        let silent: Vec<(CanId, Option<bool>)> = silent
+            .filter(|(id, offers)| {
+                self.heard_from.contains(id) || is_value && *offers == Some(true)
+            })
+            .collect();
         // Every result says itself when the engine unit gave nothing. That a silent unit takes a whole list
         // of values away from the others would be worse than a list that is wrong once in a long time.
-        let is_value = list_with(sent).is_some_and(|(_, id)| !id.is_multiple_of(0x20));
         let mut without = silent.iter().filter(|_| is_value);
         let without = without.find(|(id, offers)| *offers == Some(true) && *id != ENGINE);
         let crowd = match without {

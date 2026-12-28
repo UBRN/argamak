@@ -2,16 +2,16 @@
 //! that is known to be there gave a complete, empty list, and gave it twice.
 
 use super::report::Open;
-use super::standard::{ENGINE_SILENT, Obd};
+use super::standard::{ENGINE_SILENT, Obd, Tries};
 use crate::car::{
     Answers, BETWEEN_READINGS, Config, ENGINE, Elm, ElmError, Heard, MOST_READINGS, Memory,
-    Readings, Request, Stray, start_in,
+    Readings, Request, Stray,
 };
 use crate::common::{Instant, Source};
 use crate::knowledge::CanId;
 use crate::link::Transport;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize)]
 pub struct CodeList {
@@ -134,6 +134,10 @@ pub(super) struct Lists<'a> {
     untried: Option<String>,
     /// Why there was no connection at first, or why one ended too early.
     broke: Option<String>,
+    /// How the last tries to connect went, for what is read behind the lists.
+    pub tries: Tries,
+    /// How many stored codes each unit counts beside its warning light, as far as it was asked for that.
+    pub counts: BTreeMap<CanId, u8>,
 }
 
 impl<'a> Lists<'a> {
@@ -150,6 +154,8 @@ impl<'a> Lists<'a> {
             .map(List::new),
             untried: Some(NOT_YET.into()),
             broke: None,
+            tries: Tries::default(),
+            counts: BTreeMap::new(),
         }
     }
 
@@ -169,16 +175,15 @@ impl<'a> Lists<'a> {
         let mut asked: Option<Instant> = None;
         let (mut round, mut failed) = (0, false);
         while round < MOST_READINGS {
-            let connect = |link| {
-                let mut obd = Obd::connect(config, start_in(link, &memory)?.0)?;
+            let connect = || {
+                let mut obd = self.tries.connect(config, &mut *open, &memory)?;
                 // A new connection is no reason to ask again any sooner.
                 let rest = asked.map_or(BETWEEN_READINGS, |asked| asked.elapsed());
                 let rest = BETWEEN_READINGS.saturating_sub(rest);
                 obd.elm.listen(rest).map_err(|e| e.to_string())?;
                 Ok(obd)
             };
-            let connected = here.take().map_or_else(|| open().and_then(connect), Ok);
-            let mut obd = match connected {
+            let mut obd = match here.take().map_or_else(connect, Ok) {
                 Ok(obd) => obd,
                 Err(reason) => {
                     self.broke.get_or_insert(reason);
@@ -268,7 +273,18 @@ impl<'a> Lists<'a> {
         let units = heard.units.iter().copied().chain([ENGINE]);
         let units: BTreeSet<CanId> = units.chain(said).collect();
         for unit in units {
-            let judged = list.readings(unit, strays).judged();
+            let readings = list.readings(unit, strays);
+            let mut judged = readings.judged();
+            let counted = self.counts.get(&unit).map(|count| usize::from(*count));
+            let counted = counted.filter(|_| list.request == Request::stored_codes());
+            if let (None, Some(length), Some(count)) = (&judged.reason, readings.length(), counted)
+                && length != count
+            {
+                judged.reason = Some(format!(
+                    "its list and what it counts beside its warning light do not fit together: {length} \
+                     and {count} codes"
+                ));
+            }
             codes.extend(judged.codes);
             seen_once.extend(judged.seen_once);
             problems.extend(judged.reason.map(|reason| match reason == SILENT {

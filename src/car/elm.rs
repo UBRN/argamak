@@ -11,7 +11,7 @@ use super::remains::{PENDING, refusals};
 use crate::common::{Instant, Source};
 use crate::knowledge::CanId;
 use crate::link::Transport;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// How long to wait for the prompt that ends a reply.
@@ -70,8 +70,6 @@ pub struct Elm<T: Transport + ?Sized = dyn Transport> {
     pub(super) question: Question,
     /// How often the request of one question is sent at most.
     pub(super) most_sends: u8,
-    /// What each unit said that it offers, by the request for that list.
-    pub(super) offers: BTreeMap<(CanId, Vec<u8>), [u8; 4]>,
     /// Whether the whole car has answered here before, so that it is known who is there.
     pub(super) counted: bool,
     /// Whether the adapter has stopped to repeat what it is sent.
@@ -128,7 +126,6 @@ impl<T: Transport + ?Sized> Elm<T> {
             memory: Memory::default(),
             question: Question::new(),
             most_sends: MOST_SENDS,
-            offers: BTreeMap::new(),
             counted: false,
             echo_off: false,
             long_wait: false,

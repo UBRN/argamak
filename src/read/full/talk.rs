@@ -3,10 +3,9 @@
 //! goes over a new connection.
 
 use super::super::report::Open;
-use super::super::standard::Obd;
+use super::super::standard::{Obd, Tries};
 use crate::car::{
     Answers, Config, ENGINE, ElmError, GIVE_UP_AFTER, Memory, Question, Request, bitmap_has,
-    start_in,
 };
 use crate::knowledge::CanId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -88,10 +87,8 @@ pub struct Talk<'a> {
     broken: u8,
     /// All connections of this part that broke.
     lost: u8,
-    /// Failed tries to connect in a row.
-    unreachable: u8,
-    /// Why the last connection was not made or did not last.
-    cause: String,
+    /// The tries to connect, with those before this. `cause` is also why a connection did not last.
+    tries: Tries,
     silent: u32,
     memory: &'a Memory,
     /// What the last question has used up. `None` when it was not even sent.
@@ -99,15 +96,14 @@ pub struct Talk<'a> {
 }
 
 impl<'a> Talk<'a> {
-    pub fn new(config: &'a Config, open: Open<'a>, memory: &'a Memory) -> Talk<'a> {
+    pub fn new(config: &'a Config, open: Open<'a>, memory: &'a Memory, tries: Tries) -> Talk<'a> {
         Talk {
             config,
             open,
             obd: None,
             broken: 0,
             lost: 0,
-            unreachable: 0,
-            cause: String::new(),
+            tries,
             silent: 0,
             memory,
             question: None,
@@ -115,27 +111,18 @@ impl<'a> Talk<'a> {
     }
 
     fn connect(&mut self) -> Result<Obd, String> {
-        let tries = match (self.broken, self.lost, self.unreachable) {
+        let tries = match (self.broken, self.lost, self.tries.failed) {
             (_, _, UNREACHABLE..) => "could not be connected to again",
             (BROKEN.., _, _) | (_, CONNECTIONS.., _) => "lost the connection again and again",
             _ => {
-                let obd = (self.open)().and_then(|link| {
-                    let (elm, _) = start_in(link, self.memory)?;
-                    Obd::connect(self.config, elm)
-                });
-                match &obd {
-                    Ok(_) => self.unreachable = 0,
-                    Err(reason) => {
-                        self.unreachable = self.unreachable.saturating_add(1);
-                        self.cause.clone_from(reason);
-                    }
-                }
-                return obd;
+                return self
+                    .tries
+                    .connect(self.config, &mut *self.open, self.memory);
             }
         };
         Err(format!(
             "not tried: the car {tries}. The last time: {}",
-            self.cause
+            self.tries.cause
         ))
     }
 
@@ -174,7 +161,7 @@ impl<'a> Talk<'a> {
         // Nothing more is sent on one that is lost. It goes here, and what it still says is kept.
         match obd.elm.lost() {
             Some(cause) => {
-                self.cause = cause.to_owned();
+                self.tries.cause = cause.to_owned();
                 self.broken = self.broken.saturating_add(1);
                 self.lost = self.lost.saturating_add(1);
             }
@@ -205,9 +192,14 @@ impl<'a> Talk<'a> {
         }
     }
 
+    /// Begins another part: what makes a part end early is counted for each alone.
+    pub fn begin_part(&mut self) {
+        (self.silent, self.broken, self.lost) = (0, 0, 0);
+    }
+
     /// Asks every unit what it has to offer. An error means that no unit said anything.
     pub fn list(&mut self, service: Service) -> Result<Listed, String> {
-        (self.silent, self.broken, self.lost) = (0, 0, 0);
+        self.begin_part();
         let mut listed = Listed::default();
         // Without the engine unit it is not the whole car.
         let mut asked = BTreeSet::from([ENGINE]);

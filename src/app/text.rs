@@ -2,7 +2,7 @@
 //! asked for was read.
 
 use crate::car::ModuleCode;
-use crate::common::clean;
+use crate::common::{clean, hex};
 use crate::knowledge::Module;
 use crate::knowledge::definitions::Decoded;
 use crate::read::{
@@ -155,7 +155,13 @@ pub fn module_faults(f: &ModuleFaults) -> (String, bool) {
             .into_iter()
             .filter_map(|(set, word)| set.then_some(word));
         let flags = flags.collect::<Vec<_>>().join(", ");
-        say!(out, "{}: {flags} (status {}){once}", code.code, code.status);
+        say!(
+            out,
+            "{} ({}): {flags} (status {}){once}",
+            code.code,
+            hex(&code.bytes),
+            code.status
+        );
     };
     for code in f.codes.iter().flatten() {
         show(code, "");
@@ -423,8 +429,8 @@ mod tests {
 
     #[test]
     fn a_code_of_a_module_that_came_once_is_shown_as_that() {
-        let code = |code: &str| ModuleCode {
-            bytes: [0; 3],
+        let code = |code: &str, bytes: [u8; 3]| ModuleCode {
+            bytes,
             code: code.into(),
             status: "08".into(),
             active: false,
@@ -439,7 +445,7 @@ mod tests {
             status_mask: "09".into(),
             ok: false,
             codes: None,
-            seen_once: vec![code("C1234-56")],
+            seen_once: vec![code("C1234-56", [0x52, 0x34, 0x56])],
             readings: 2,
             reason: Some("why".into()),
             cleanup: None,
@@ -450,10 +456,10 @@ mod tests {
             assert!(!whole);
             text.lines().skip(2).map(str::to_owned).collect::<Vec<_>>()
         };
-        let once = "C1234-56: stored (status 08), seen, though not in two readings";
+        let once = "C1234-56 (52 34 56): stored (status 08), seen, though not in two readings";
         assert_eq!(lines(&found), ["NOT KNOWN (why)", once]);
-        found.codes = Some(vec![code("U0100-00")]);
-        let sure = "U0100-00: stored (status 08)";
+        found.codes = Some(vec![code("U0100-00", [0xC1, 0, 0])]);
+        let sure = "U0100-00 (C1 00 00): stored (status 08)";
         assert_eq!(lines(&found), ["INCOMPLETE (why)", sure, once]);
     }
 }

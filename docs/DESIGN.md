@@ -128,11 +128,15 @@ list counts only when all of this is true:
 - **Everybody gave it.** For the standard lists that is the engine unit and every unit that the command has heard from.
   A unit that only answered a request for it alone is not expected there.
 - **Each of the two fits in itself:** length, count, sender and status bits. A code whose status has none of the bits asked
-  for, and bits that the module says it does not support, makes the list incomplete.
+  for, and bits that the module says it does not support, makes the list incomplete. So does a module that names one code
+  twice in one answer, with two states.
 - **Nothing speaks against it.** Evidence against a list is a code that came, but not in two readings, or out of turn,
   and anything else the unit sent that cannot be read whole. Two equal readings do not outvote it. There are two exceptions.
   Damage that can be this same list with one run of characters lost is no evidence. And a fault that two equal readings have
   in one state, and another reading in another state, is given in the state of the two.
+- **The unit counts as many.** A full reading also asks for the warning light, and with it each unit says how many confirmed
+  codes it has. When that is another number than its list of stored codes has, the list is not known, and the reason gives
+  both numbers.
 
 Otherwise the list is not known. Codes that two readings had are then shown as an incomplete list, and codes that came once
 apart from them (`seen_once`), with the reason.
@@ -160,11 +164,14 @@ the damage are shown as seen once. When it shows only that something was said, t
   run together with the one before, and then a value stands under the wrong name. The question is asked again. If the unit
   stays missing, no value is given and the reason names it. The engine unit is the exception: the values of the others stand
   without it, and the result says that it is missing. When it is not known whether a silent unit offers the value, the
-  question is asked again too, and the last answer of a live value is given.
+  question is asked again too, and the last answer of a live value is given. What a unit offered before a connection broke
+  still counts after it.
 - **A second answer takes a value back.** When a unit answers a question once more after that was over, nobody knows which
   answer is right. What hangs on it goes too: the values that need this scale, the values of a freeze frame when the code it
   was kept for is taken back, and the decoded settings when it was the identification. A full reading keeps the bytes of
   what hangs on it, without a meaning.
+- **A vehicle number is 17 of the letters and digits that such numbers have.** Of anything else the bytes are kept, and it
+  is said that nobody knows whose car this is. The check digit is not looked at: only some countries use it.
 
 ### Limits of one question and of one command
 
