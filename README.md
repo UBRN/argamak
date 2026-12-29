@@ -48,7 +48,7 @@ is not supported.
 | Bluetooth LE adapters | | tested with a stand-in for the radio only |
 | The web page | works, tested | tested with a stand-in for Bluetooth only |
 
-Built and tested on macOS (arm64). Linux builds in CI once the repository is public; until then it is untried.
+Built and tested on macOS (arm64), and in CI on Linux too. No Linux computer has met an adapter yet.
 
 Supported: ISO 15765-4 CAN at 500 kbit/s, with 11-bit identifiers, and for the modules a profile lists with 29-bit
 identifiers or an address byte (BMW). A car that speaks anything else does not answer, and the error names that as one

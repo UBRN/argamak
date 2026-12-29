@@ -159,8 +159,12 @@ test("one question at a time goes over a link", async () => {
   ]);
   assert.equal(status.car_answers, true);
   assert.equal(faults.stored.ok, true);
-  // The second conversation starts after the last line of the first.
-  assert.equal(adapter.sent.lastIndexOf("ATZ"), adapter.sent.indexOf("0100") + 1);
+  // The second conversation starts after the last line of the first, which is as long as it is alone.
+  const alone = await through({ delay: 1 });
+  await core.ask({ ask: "status" }, alone.link);
+  const length = alone.adapter.sent.length;
+  assert.deepEqual(adapter.sent.slice(0, length), alone.adapter.sent);
+  assert.equal(adapter.sent[length], "ATZ");
 });
 
 test("a question that makes no sense is an error, and the core goes on", async () => {
