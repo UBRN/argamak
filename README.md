@@ -7,8 +7,11 @@ car lives in data files that people who know cars can read and extend.
 It reads fault codes, live values, settings and what a control unit says it is. It can also change settings, with a
 snapshot before and a way back after, but only in its built-in simulator. It has no way to change a real car.
 
-> **Never tried on a real car or a real adapter.** Version 0.0.1 is experimental. Treat the first run on a car as a
-> test of Argamak, not of the car, and read [docs/SAFETY.md](docs/SAFETY.md) before it.
+> **Not stable, and never tried on a real car or a real adapter.** Version 0.0.1 is an early experiment. Commands, file
+> formats and results can change at any time, and what it says about a car can be wrong or incomplete. Do not decide on
+> a repair or on safety by it alone: compare with a second tool. You use it at your own risk and without any warranty
+> ([LICENSE](LICENSE)). Treat the first run on a car as a test of Argamak, not of the car, and read
+> [docs/SAFETY.md](docs/SAFETY.md) before it.
 >
 > **Do not connect it to a Toyota 4Runner from 2003 or 2004.** Argamak always speaks CAN, and an attempt to use CAN on
 > this car can make the stability control lose its calibration
